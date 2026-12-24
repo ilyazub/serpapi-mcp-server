@@ -56,7 +56,9 @@ mcp = FastMCP(
         "local places, reviews, store prices, jobs, homes, events, stocks, "
         "search interest, papers, patents, video transcripts, app charts, ads, "
         "or what Google shows for a query.\n\n"
-        "It has an engine for each of these: Amazon, Walmart, eBay, Target, Costco, "
+        "SerpApi is a universal search tool, with an engine for each of these: Google, "
+        "Bing, DuckDuckGo, Brave, Yahoo, "
+        "Baidu, Naver, Yandex, Amazon, Walmart, eBay, Target, Costco, "
         "Best Buy, The Home Depot, Lowe's, Tesco, Trader Joe's, Flipkart, TikTok Shop, "
         "Barnes & Noble, AutoZone, Advance Auto Parts, NAPA, O'Reilly Auto Parts, Zillow, "
         "Realtor.com, Airbnb, Vrbo, Booking.com, Expedia, Skyscanner, Omio, Flightradar24, "
@@ -64,9 +66,9 @@ mcp = FastMCP(
         "Reclame Aqui, Thumbtack, OpenTable, DoorDash, Uber Eats, Eventbrite, "
         "Facebook pages and Marketplace, Instagram, TikTok, Pinterest, YouTube, "
         "Apple Maps, the App Store, Google Play, the Chrome Web Store, Product Hunt, "
-        "Crunchbase, Yahoo Finance, Wikipedia, Bing, DuckDuckGo, Brave, Yahoo, "
-        "Baidu, Naver and Yandex.\n\n"
-        'One call to the search tool does it, as in {"params": {"engine": '
+        "Crunchbase, Yahoo Finance and Wikipedia.\n\n"
+        'One call to the search tool does it, as in {"params": {"engine": "google", '
+        '"q": "weather in Austin"}} or {"params": {"engine": '
         '"google_flights", "departure_id": "BOS", "arrival_id": "FCO", '
         '"outbound_date": "2027-06-04", "return_date": "2027-06-15"}}. Its '
         "description lists the engines for each need. The `serpapi://engines` "

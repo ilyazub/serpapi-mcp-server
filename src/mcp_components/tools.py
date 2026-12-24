@@ -97,38 +97,39 @@ def _text_result(content: str, *, is_error: bool = False) -> ToolResult:
 
 
 # Claude Code shows a model only the first 4,096 characters of a description.
-search_tool_description = """Use this when the answer needs current data: a price, a list, a rating, a ranking, a number. Pick the engine for the need; params holds "engine" and that engine's parameters. Put "output": "md" in params for Markdown, about half the size of JSON or less.
+search_tool_description = """SerpApi is a universal search tool: Google, Google Light and 230 more engines. Use it when the answer needs current data: a web page, news, a price, a list, a rating, a ranking, a number. Pick the engine for the need. "output": "md" gives Markdown, about half the size of JSON or less.
+
+Examples:
+- {"params": {"engine": "google", "q": "weather", "location": "Austin, Texas, United States"}}
+- {"params": {"engine": "google_light", "q": "coffee", "output": "md"}}
+- {"params": {"engine": "google_hotels", "q": "Rome", "check_in_date": "2027-06-04", "check_out_date": "2027-06-07"}}
 
 Engines by need, with their parameters:
-- flights: google_flights (departure_id, arrival_id, outbound_date, return_date; one way: type 2); where to fly on a budget: google_travel_explore, google_flights_deals (departure_id); flight status: flightradar24 (flight_number)
+- web search: google (q, location, gl, hl: the whole page, weather and scores too), google_light (q: web results only, fast, the default), google_news (q), google_ai_mode (q), google_autocomplete (q)
+- flights: google_flights (departure_id, arrival_id, outbound_date, return_date; one way: type 2); cheap trips: google_travel_explore, google_flights_deals (departure_id); flight status: flightradar24 (flight_number)
 - hotels: google_hotels (q, check_in_date, check_out_date), booking (same); rentals: airbnb (same), vrbo
-- places: google_maps (q with the place in it), google_local (q, location), yelp (find_desc, find_loc), tripadvisor (q); directions: google_maps_directions (start_addr, end_addr)
+- places: google_maps (q with the place), google_local (q, location), yelp (find_desc, find_loc), tripadvisor (q); directions: google_maps_directions (start_addr, end_addr)
 - reviews: google_maps_reviews (data_id, from google_maps), trustpilot_reviews (company_id, from trustpilot q), glassdoor_reviews (employer_id, from glassdoor_companies q)
 - products: google_shopping (q), amazon (k), walmart (query), ebay (_nkw), facebook_marketplace (q, location)
 - jobs: google_jobs (q, location), linkedin_jobs (q, location), indeed_jobs (q)
 - homes: zillow (map_bounds "north,east,south,west", status_type sale or rent, beds, price "min,max"), realtor (q)
-- events: google_events (q with the city in it)
-- money: google_finance (q such as "AAPL:NASDAQ", window)
-- search interest: google_trends (q, geo, date such as "today 12-m")
+- events: google_events (q with the city)
+- money: google_finance (q like "AAPL:NASDAQ", window)
+- search interest: google_trends (q, geo, date like "today 12-m")
 - research: google_scholar (q, as_ylo), google_patents (q, assignee)
 - video: youtube (search_query), youtube_video_transcript (v, the id in the address)
 - pictures: google_lens (url: what it shows, who uses it), google_images (q)
 - apps: apple_app_store (term), google_play (q), apple_top_charts (country)
 - ads: google_ads_transparency_center (text), meta_ad_library (q)
 - profiles, by profile_id: instagram_profile, facebook_profile, linkedin_profile
-- what Google shows: google (q, gl, hl: the whole page, weather and scores too), google_light (q: web results, fast, the default), google_ai_mode (q), google_autocomplete (q), google_news (q)
 - other search engines: bing, duckduckgo, yahoo (p), baidu, naver (query), yandex (text)
-- a site with its own engine, query in q: advance_auto_parts, autozone, napa, oreilly_auto_parts, best_buy, costco, home_depot, target, tesco, trader_joes, flipkart, tiktok_shop, barnes_and_noble, uber_eats, bing_maps, bbb, reclameaqui, expedia_hotels, upwork_jobs, glassdoor_jobs, product_hunt, chrome_web_store, google_forums, google_books, google_short_videos, youtube_music, tiktok_discover, pinterest, linkedin_ad_library, yahoo_finance, bing_copilot, brave_ai_mode, duck_ai, wikipedia
-- with other names: lowes (search_term), apple_maps (query, location), eventbrite (q, location), thumbtack (q, zip_code), doordash (q, address), google_local_services (q, data_cid), amazon_autocomplete (k), amazon_pharmacy (k), amazon_fresh (k, delivery_zip), expedia_flights (as google_flights), instagram_popular (keyword), youtube_charts (chart), google_trends_trending_now (geo)
+- other sites, query in q: advance_auto_parts, autozone, napa, oreilly_auto_parts, best_buy, costco, home_depot, target, tesco, trader_joes, flipkart, tiktok_shop, barnes_and_noble, uber_eats, bing_maps, bbb, reclameaqui, expedia_hotels, upwork_jobs, glassdoor_jobs, product_hunt, chrome_web_store, google_forums, google_books, google_short_videos, youtube_music, tiktok_discover, pinterest, linkedin_ad_library, yahoo_finance, bing_copilot, brave_ai_mode, duck_ai, wikipedia
+- other sites, other names: lowes (search_term), apple_maps (query, location), eventbrite (q, location), thumbtack (q, zip_code), doordash (q, address), google_local_services (q, data_cid), amazon_autocomplete (k), amazon_pharmacy (k), amazon_fresh (k, delivery_zip), expedia_flights (as google_flights), instagram_popular (keyword), youtube_charts (chart), google_trends_trending_now (geo)
 - by id, from a search or the page's address: yelp_reviews and tripadvisor_reviews (place_id), open_table_reviews (rid), crunchbase_profile (profile_id), youtube_channel (channel_id), google_sports (kgmid, sp, type, tab), omio (departure_id, arrival_id, outbound_date); skyscanner_flights, skyscanner_hotels and skyscanner_car_rental take ids from skyscanner_autocomplete (q)
-More than 230 in all: serpapi://engines lists them, serpapi://engines/<engine> gives the parameters of one.
+- all engines: serpapi://engines lists them, serpapi://engines/<engine> gives the parameters of one
 
-Notes:
-- location, where an engine has it: "Austin, Texas, United States". Dates: YYYY-MM-DD.
-- To continue a search, repeat it with the token from the answer: departure_token or booking_token (flights), property_token (hotels), sp (next YouTube page). sp also works alone, for filters and feeds.
-- mode "compact" leaves the metadata out of a JSON answer.
-
-Example: {"params": {"engine": "google_hotels", "q": "hotels in Rome", "check_in_date": "2027-06-04", "check_out_date": "2027-06-07", "output": "md"}}
+- To continue a search, repeat it with the token from the answer: departure_token or booking_token (flights), property_token (hotels), sp (next YouTube page; also works alone, for filters and feeds).
+- mode "compact" leaves the metadata out of JSON.
 """
 
 
