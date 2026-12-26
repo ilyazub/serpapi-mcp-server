@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -18,6 +19,9 @@ from starlette.responses import JSONResponse
 from fastmcp import FastMCP
 from fastmcp.server.providers import FileSystemProvider
 from mcp.types import Icon
+
+# Running this file directly puts src/ on sys.path, not the project root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.engine_catalog import ensure_engines
 from src.mcp_components.resources import complete_engine_name
