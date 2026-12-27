@@ -1058,6 +1058,19 @@ async def test_search_dashboard_maps_http_error_to_error_app(monkeypatch):
     assert f"Error: SerpApi HTTP 429: {message}" in ui_json(app)
 
 
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+async def test_app_tools_do_not_search_with_missing_params(monkeypatch, name):
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    searches = []
+    use_search(monkeypatch, searches.append)
+    app = await getattr(mcp_apps, name)(
+        params={"engine": "google_flights", "departure_id": "SFO", "arrival_id": "JFK"}
+    )
+    assert searches == []
+    assert app.title == "Search error"
+    assert "outbound_date, return_date" in ui_json(app)
+
+
 # --- MCP Apps: Flights-specific helpers and builder -------------------------
 
 _SAMPLE_FLIGHTS_PAYLOAD = {
@@ -1383,7 +1396,13 @@ async def test_search_dashboard_dispatches_to_flights(monkeypatch):
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
     use_search(monkeypatch, lambda params: serp_results(_SAMPLE_FLIGHTS_PAYLOAD))
     app = await mcp_apps.search_dashboard(
-        params={"engine": "google_flights", "departure_id": "SFO", "arrival_id": "JFK"}
+        params={
+            "engine": "google_flights",
+            "departure_id": "SFO",
+            "arrival_id": "JFK",
+            "outbound_date": "2026-07-01",
+            "return_date": "2026-07-08",
+        }
     )
     assert "SFO → JFK" in app.title
     body = ui_json(app)

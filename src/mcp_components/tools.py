@@ -367,5 +367,7 @@ def fetch_search_response(params: dict[str, Any] | None) -> SerpResults | str:
 
 def fetch_search_data(params: dict[str, Any] | None) -> dict[str, Any]:
     """Return structured JSON data for MCP Apps, regardless of text output params."""
-    json_params = {**(params or {}), "output": "json"}
-    return fetch_search_response(json_params).as_dict()
+    prepared = prepare_search_input({**(params or {}), "output": "json"}, None)
+    if isinstance(prepared, ToolResult):
+        raise RuntimeError(prepared.content[0].text)
+    return fetch_search_response(prepared).as_dict()
