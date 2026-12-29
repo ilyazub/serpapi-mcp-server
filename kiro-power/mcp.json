@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "serpapi": {
+      "url": "https://mcp.serpapi.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SERPAPI_API_KEY}"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
