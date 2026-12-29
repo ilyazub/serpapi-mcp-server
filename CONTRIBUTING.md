@@ -8,7 +8,7 @@ Install uv, clone your fork, and run these commands from the project root. uv us
 
 ```bash
 uv sync --group dev --frozen
-uv run src/server.py
+uv run python -m src.server
 ```
 
 The HTTP server listens on `http://localhost:8000/mcp`. See the [README](README.md#authentication) for authentication and MCP client configuration. For stdio, use `src/stdio.py` and set `SERPAPI_API_KEY` in the environment.
@@ -67,7 +67,7 @@ Select **Streamable HTTP** and use `http://localhost:8000/mcp`. Supply an `Autho
 Preview the MCP Apps locally without an MCP host:
 
 ```bash
-uv run fastmcp dev apps src/server.py
+uv run fastmcp dev apps src/server.py --no-reload
 ```
 
 ## Docker
