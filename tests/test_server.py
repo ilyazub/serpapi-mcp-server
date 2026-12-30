@@ -6,6 +6,7 @@ Request), so the suite pins the actual library contract without a network call
 or an API key.
 """
 
+import asyncio
 import html
 import json
 import os
@@ -80,7 +81,9 @@ def use_request(monkeypatch, request):
 
 
 def use_search(monkeypatch, fn):
-    monkeypatch.setattr(mcp_tools.serpapi, "search", fn)
+    monkeypatch.setattr(
+        mcp_tools.serpapi, "search", lambda params, *, timeout: fn(params)
+    )
 
 
 async def test_filesystem_provider_registers_tools_apps_and_resources():
@@ -715,6 +718,33 @@ async def test_search_caller_overrides_default_engine(monkeypatch):
     use_search(monkeypatch, capture)
     await mcp_tools.search(params={"q": "x", "engine": "google_news"})
     assert captured["engine"] == "google_news"
+
+
+@pytest.mark.parametrize(
+    "tool,params,expected_timeout",
+    [
+        (mcp_tools.search, {"q": "coffee"}, 100),
+        (mcp_tools.search, {"engine": "extract", "url": "https://example.com"}, 125),
+        (mcp_tools.extract, {"url": "https://example.com", "timeout": 120000}, 125),
+    ],
+)
+async def test_upstream_timeout_by_engine(monkeypatch, tool, params, expected_timeout):
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    calls = []
+
+    def request(self, *, params, timeout=None, **kwargs):
+        calls.append((timeout, params.get("timeout")))
+        raise requests.exceptions.ReadTimeout()
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    result = await tool(params=params)
+
+    assert calls == [(expected_timeout, params.get("timeout"))]
+    assert result.is_error
+    assert (
+        result.content[0].text
+        == "Error: Could not reach SerpApi: the request timed out."
+    )
 
 
 async def test_search_ignores_caller_supplied_api_key(monkeypatch):
@@ -2285,3 +2315,15 @@ async def test_search_dashboard_dispatches_to_shopping(monkeypatch):
     body = ui_json(app)
     assert "BarChart" in body
     assert "Best Buy" in body
+
+
+def test_path_key_url_still_routes_when_a_bearer_header_is_also_sent():
+    async def call_next(request):
+        return request
+
+    request = real_request("/path-key/mcp", {"Authorization": "Bearer header-key"})
+    seen = asyncio.run(server.ApiKeyMiddleware(app=None).dispatch(request, call_next))
+
+    assert seen.scope["path"] == "/mcp"
+    assert seen.scope["raw_path"] == b"/mcp"
+    assert seen.state.api_key == "header-key"

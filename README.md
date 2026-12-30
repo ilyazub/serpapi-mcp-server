@@ -73,7 +73,7 @@ codex mcp add serpapi --url https://mcp.serpapi.com/mcp --bearer-token-env-var S
 ```bash
 git clone https://github.com/serpapi/serpapi-mcp.git
 cd serpapi-mcp
-uv sync && uv run src/server.py
+uv sync && uv run python -m src.server
 ```
 
 Configure Claude Desktop:
@@ -221,6 +221,7 @@ Both accept the same `params` as `search`. Hosts that don't support MCP Apps sim
 - **HTTP 401**: Check that the supplied key matches the one on your [API key page](https://serpapi.com/manage-api-key).
 - **HTTP 403**: The account does not have permission to make this request. Check that the account is still active.
 - **HTTP 429**: If you hit the hourly throughput limit, slow down requests. If the account has run out of searches, check your remaining searches on the [dashboard](https://serpapi.com/dashboard).
+- **Request timed out**: The connection and read timeouts are 100 seconds for regular searches and 125 seconds for the `extract` tool or `engine=extract`. These limits apply to each wait, not the whole request. Extract's `params.timeout` separately controls the page fetch in milliseconds.
 - **"No results"**: Try different query or engine
 
 ## Privacy policy
