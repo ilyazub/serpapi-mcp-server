@@ -746,7 +746,11 @@ async def test_search_apps_ignore_caller_supplied_api_key(monkeypatch):
     assert captured["api_key"] == "TRUSTED"
 
 
-async def test_search_apps_force_json_output(monkeypatch):
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"json_restrictor": None}, {"json_restrictor": ""}, {"json_restrictor": "  "}],
+)
+async def test_search_apps_force_json_without_restricting_results(monkeypatch, options):
     captured = {}
 
     def capture(params):
@@ -755,9 +759,10 @@ async def test_search_apps_force_json_output(monkeypatch):
 
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
     use_search(monkeypatch, capture)
-    await mcp_apps.search_table(params={"q": "x", "output": "md"})
+    await mcp_apps.search_table(params={"q": "x", "output": "md", **options})
 
     assert captured["output"] == "json"
+    assert captured.get("json_restrictor") == options.get("json_restrictor")
 
 
 @pytest.mark.parametrize(
@@ -1090,17 +1095,51 @@ async def test_app_tools_render_failed_searches_as_errors(
     "name, title",
     [("search_table", "Search results"), ("search_dashboard", "Search dashboard")],
 )
+@pytest.mark.parametrize("restrictor", [None, "organic_results,error"])
 async def test_app_tools_keep_successful_searches_without_results(
-    monkeypatch, name, title
+    monkeypatch, name, title, restrictor
 ):
-    payload = {
-        "search_metadata": {"status": "Success"},
-        "error": "Google hasn't returned any results for this query.",
-    }
+    def search(params):
+        fields = params.get("json_restrictor")
+        payload = {"error": "Google hasn't returned any results for this query."}
+        if not fields or "search_metadata.status" in fields.split(","):
+            payload["search_metadata"] = {"status": "Success"}
+        return serp_results(payload)
+
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
-    use_search(monkeypatch, lambda params: serp_results(payload))
-    app = await getattr(mcp_apps, name)(params={"q": "x"})
+    use_search(monkeypatch, search)
+    params = {"q": "x"}
+    if restrictor:
+        params["json_restrictor"] = restrictor
+    app = await getattr(mcp_apps, name)(params=params)
     assert app.title == title
+
+
+@pytest.mark.parametrize(
+    "restrictor", ["organic_results[].{title, snippet}", "organic_results,"]
+)
+async def test_app_filter_keeps_http_error_detail(monkeypatch, restrictor):
+    message = "The requested URL returned a non-HTML response."
+    captured = {}
+
+    def search(params):
+        captured.update(params)
+        fields = params["json_restrictor"]
+        body = {"error": message} if "error" in fields.split(",") else {}
+        raise make_serpapi_http_error(503, body)
+
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    use_search(monkeypatch, search)
+    params = {
+        "engine": "extract",
+        "url": "https://example.com/favicon.ico",
+        "json_restrictor": restrictor,
+    }
+    app = await mcp_apps.search_table(params=params)
+    assert f"Error: SerpApi HTTP 503: {message}" in ui_json(app)
+    assert restrictor.rstrip(",") in captured["json_restrictor"]
+    assert ",," not in captured["json_restrictor"]
+    assert params["json_restrictor"] == restrictor
 
 
 # --- MCP Apps: Flights-specific helpers and builder -------------------------

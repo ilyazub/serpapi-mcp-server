@@ -374,4 +374,8 @@ def _json_data(response: SerpResults | str) -> dict[str, Any]:
 def fetch_search_data(params: dict[str, Any] | None) -> dict[str, Any]:
     """Return structured JSON data for MCP Apps, regardless of text output params."""
     json_params = {**(params or {}), "output": "json"}
+    restrictor = json_params.get("json_restrictor")
+    if isinstance(restrictor, str) and restrictor.strip():
+        # Keep failure details and status together. Prefix so a trailing comma stays valid.
+        json_params["json_restrictor"] = f"search_metadata.status,error,{restrictor}"
     return _json_data(fetch_search_response(json_params))

@@ -213,7 +213,7 @@ The `search` tool returns JSON by default. For hosts that support the [MCP Apps 
 - `search_table`: organic results as a sortable, searchable table.
 - `search_dashboard`: summary metrics, a source-breakdown chart, and a results table with a click-to-expand detail panel.
 
-Both accept the same `params` as `search`. Hosts that don't support MCP Apps simply ignore these tools.
+Both accept the same `params` as `search`. When you use `json_restrictor`, the apps also request `search_metadata.status` and `error` so they can show a failure message without treating a successful search with no matches as a failure. Hosts that don't support MCP Apps simply ignore these tools.
 
 ## Troubleshooting
 
