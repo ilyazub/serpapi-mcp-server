@@ -10,6 +10,7 @@ dependencies = [
     "prefab-ui>=0.21.1,<0.22",
     "python-dotenv>=1.0.0",
     "httpx2>=2.5.0",
+    "cachetools>=5.0.0",
     "uvicorn>=0.38.0",
     # Starlette's TestClient supports httpx2 starting in 1.2.0.
     "starlette>=1.2.0",

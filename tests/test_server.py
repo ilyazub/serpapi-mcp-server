@@ -7,6 +7,7 @@ or an API key.
 """
 
 import asyncio
+import base64
 import html
 import json
 import os
@@ -15,8 +16,10 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import URLError
 
+import httpx2
 import pytest
 import requests
 import serpapi
@@ -402,6 +405,46 @@ def test_anonymous_tools_call_returns_missing_key_error(http, monkeypatch):
     assert call.json()["result"]["content"][0]["text"].startswith(
         "Error: Missing API key. Use path format"
     )
+
+
+def test_with_oauth_the_handshake_stays_anonymous(http, monkeypatch):
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    init = http.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+    assert init.status_code == 200
+    assert init.json()["result"]["serverInfo"]["name"] == "SerpApi MCP Server"
+
+    tools = http.post("/mcp", json=rpc("tools/list"), headers=MCP_HEADERS)
+    assert {t["name"] for t in tools.json()["result"]["tools"]} >= {"search"}
+
+
+def test_with_oauth_a_keyless_tool_call_gets_the_challenge(http, monkeypatch):
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    use_search(monkeypatch, raiser(AssertionError("must not search")))
+    call = rpc("tools/call", {"name": "search", "arguments": {"params": {"q": "x"}}})
+
+    response = http.post(
+        "/mcp", json=call, headers={**MCP_HEADERS, "Origin": "https://app.example"}
+    )
+
+    assert response.status_code == 401
+    assert response.headers["Access-Control-Expose-Headers"] == "WWW-Authenticate"
+    challenge = response.headers["WWW-Authenticate"]
+    assert challenge.startswith('Bearer resource_metadata="')
+    assert "invalid_token" not in challenge
+
+
+def test_with_oauth_an_oversized_keyless_body_is_never_buffered(http, monkeypatch):
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    monkeypatch.setattr(server, "calls_a_tool", raiser(AssertionError("body read")))
+    body = b" " * (server.DEFAULT_MAX_REQUEST_BODY_SIZE + 1)
+    assert http.post("/mcp", content=body, headers=MCP_HEADERS).status_code == 413
+
+
+@pytest.mark.parametrize("body", [b"{", b"[]", b"[" * 200_000])
+def test_with_oauth_a_malformed_body_is_still_a_400(http, monkeypatch, body):
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    headers = {**MCP_HEADERS, "Content-Type": "application/json"}
+    assert http.post("/mcp", content=body, headers=headers).status_code == 400
 
 
 @pytest.mark.parametrize(
@@ -893,6 +936,239 @@ async def test_healthcheck_returns_healthy_with_utc_timestamp():
     assert body["service"] == "SerpApi MCP Server"
     # timezone-aware UTC, Z-suffixed (utcnow() was deprecated on 3.12+).
     assert body["timestamp"].endswith("Z")
+
+
+# --- OAuth 2.0 Protected Resource Metadata (RFC 9728) ----------------------
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_oauth_metadata_defaults_to_the_request_origin(http, monkeypatch, scheme):
+    monkeypatch.setattr(server, "PUBLIC_ORIGIN", "")
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    response = http.get(f"{scheme}://testserver{server.OAUTH_PROTECTED_RESOURCE_PATH}")
+    assert response.json() == {
+        "resource": f"{scheme}://testserver/mcp",
+        "authorization_servers": [server.OAUTH_AUTHORIZATION_SERVER],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["search"],
+    }
+
+
+def test_oauth_metadata_is_absent_without_oauth(http):
+    assert http.get(server.OAUTH_PROTECTED_RESOURCE_PATH).status_code == 404
+
+
+async def test_discovery_uses_public_origin_behind_tls_proxy(monkeypatch):
+    monkeypatch.setattr(server, "PUBLIC_ORIGIN", "https://mcp.example.com")
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    transport = httpx2.ASGITransport(
+        app=server.starlette_app, client=("10.0.1.23", 12345)
+    )
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://internal:8000",
+        headers={"X-Forwarded-Proto": "https"},
+    ) as client:
+        metadata = await client.get(server.OAUTH_PROTECTED_RESOURCE_PATH)
+        challenge = await client.post(
+            "/mcp", json=rpc("tools/call"), headers=MCP_HEADERS
+        )
+
+    assert metadata.status_code == 200
+    assert metadata.json()["resource"] == "https://mcp.example.com/mcp"
+    assert challenge.status_code == 401
+    assert (
+        'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"'
+        in challenge.headers["WWW-Authenticate"]
+    )
+
+
+def test_oauth_settings_load_from_dotenv_before_initialization(tmp_path):
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "MCP_PUBLIC_ORIGIN=https://mcp.example.com/\n"
+        "MCP_OAUTH_AUTHORIZATION_SERVER=https://auth.example.com\n"
+        "MCP_OAUTH_CLIENT_ID=test-client\n"
+        "MCP_OAUTH_CLIENT_SECRET=test-secret\n"
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("MCP_OAUTH_")
+        and key not in {"MCP_PUBLIC_ORIGIN", "PYTHON_DOTENV_DISABLED"}
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import json
+import sys
+from unittest.mock import patch
+
+with patch("dotenv.main.find_dotenv", return_value=sys.argv[1]):
+    from src import server
+print(json.dumps([
+    server.PUBLIC_ORIGIN,
+    server.OAUTH_AUTHORIZATION_SERVER,
+    server.OAUTH_CLIENT_ID,
+    server.OAUTH_CLIENT_SECRET,
+    server.OAUTH_ENABLED,
+]))
+""",
+            str(dotenv_file),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == [
+        "https://mcp.example.com",
+        "https://auth.example.com",
+        "test-client",
+        "test-secret",
+        True,
+    ]
+
+
+# --- OAuth token introspection ---------------------------------------------
+
+RAW_KEY = "0123456789abcdef" * 4
+
+
+@pytest.fixture
+def introspection(monkeypatch):
+    """Enable OAuth against a fake authorization server; returns its requests."""
+    requests_seen = []
+    answer = {"status": 200, "json": {"active": False}}
+
+    def handler(request):
+        requests_seen.append(request)
+        if "exc" in answer:
+            raise answer["exc"]
+        if "content" in answer:
+            return httpx2.Response(answer["status"], content=answer["content"])
+        return httpx2.Response(
+            answer["status"], json=answer["json"], headers=answer.get("headers")
+        )
+
+    real_client = httpx2.AsyncClient
+    monkeypatch.setattr(
+        httpx2,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx2.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    monkeypatch.setattr(server, "OAUTH_CLIENT_ID", "mcp-client")
+    monkeypatch.setattr(server, "OAUTH_CLIENT_SECRET", "mcp-secret")
+    server.token_cache.clear()
+    return SimpleNamespace(answer=answer, requests=requests_seen)
+
+
+def search_with(http, monkeypatch, path="/mcp", bearer=None):
+    """Call the search tool; returns the response and the keys SerpApi was sent."""
+    keys = []
+
+    def search(params):
+        keys.append(params["api_key"])
+        return serp_results({"organic_results": []})
+
+    use_search(monkeypatch, search)
+    call = rpc("tools/call", {"name": "search", "arguments": {"params": {"q": "x"}}})
+    headers = dict(MCP_HEADERS)
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
+    return http.post(path, json=call, headers=headers), keys
+
+
+def test_access_token_searches_with_its_users_key(http, monkeypatch, introspection):
+    introspection.answer["json"] = {"active": True, "api_key": RAW_KEY}
+    for _ in range(2):
+        response, keys = search_with(http, monkeypatch, bearer="token")
+        assert response.status_code == 200
+        assert keys == [RAW_KEY]
+
+    [request] = introspection.requests  # the second call used the cache
+    assert request.url == f"{server.OAUTH_AUTHORIZATION_SERVER}/oauth/introspect"
+    assert request.content == b"token=token"
+    assert server.token_cache.ttl == 60
+    credentials = base64.b64encode(b"mcp-client:mcp-secret").decode()
+    assert request.headers["Authorization"] == f"Basic {credentials}"
+
+
+def test_refused_token_is_challenged_and_checked_again(
+    http, monkeypatch, introspection
+):
+    for _ in range(2):
+        response = http.post(
+            "/mcp",
+            json=INITIALIZE,
+            headers={**MCP_HEADERS, "Authorization": "Bearer expired"},
+        )
+        assert response.status_code == 401
+        assert 'error="invalid_token"' in response.headers["WWW-Authenticate"]
+    assert len(introspection.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"exc": httpx2.ConnectError("down")},
+        {"exc": httpx2.ReadTimeout("slow")},
+        {"status": 401},
+        {"status": 502},
+        {"json": None},
+        {"json": {"active": True}},
+        {"content": b'{"active": true, "api_key": "SECRET_KEY\xff"}'},
+        {"content": b"[" * 100_000},
+        {"status": 302, "headers": {"Location": "https://x.test/?k=SECRET_KEY"}},
+    ],
+)
+def test_unchecked_token_gets_503_without_a_challenge(
+    http, monkeypatch, introspection, caplog, answer
+):
+    introspection.answer.update(answer)
+    response, keys = search_with(http, monkeypatch, bearer="token")
+    assert "OAuth introspection failed" in caplog.text
+    assert "SECRET_KEY" not in caplog.text
+    assert response.status_code == 503
+    assert "WWW-Authenticate" not in response.headers
+    assert not keys
+
+
+@pytest.mark.parametrize(
+    "path, bearer", [("/mcp", RAW_KEY), ("/PATH_KEY/mcp", None), ("/PATH_KEY/mcp", "")]
+)
+def test_api_keys_are_never_introspected(
+    http, monkeypatch, introspection, path, bearer
+):
+    response, keys = search_with(http, monkeypatch, path=path, bearer=bearer)
+    assert response.status_code == 200
+    assert keys == [bearer or "PATH_KEY"]
+    assert not introspection.requests
+
+
+@pytest.mark.parametrize("answer", [{}, {"exc": httpx2.ConnectError("down")}])
+def test_path_key_works_beside_an_unusable_bearer(
+    http, monkeypatch, introspection, answer
+):
+    introspection.answer.update(answer)
+    response, keys = search_with(
+        http, monkeypatch, path="/PATH_KEY/mcp", bearer="token"
+    )
+    assert response.status_code == 200
+    assert keys == ["PATH_KEY"]
+
+
+def test_empty_bearer_counts_as_no_key(http, introspection):
+    response = http.post(
+        "/mcp", json=INITIALIZE, headers={**MCP_HEADERS, "Authorization": "Bearer "}
+    )
+    assert response.status_code == 200
+    assert not introspection.requests
 
 
 # --- MCP Apps: shared error mapping ----------------------------------------

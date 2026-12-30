@@ -125,6 +125,12 @@ curl "https://mcp.serpapi.com/your_key/mcp" -d '...'
 
 No key is needed to connect, list tools or read resources. `search` and the App tools need one and return an error without it.
 
+### OAuth
+
+Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to also accept OAuth access tokens as Bearer values; API keys work as before. Behind a TLS-terminating proxy, also set `MCP_PUBLIC_ORIGIN` to the external origin, such as `https://mcp.example.com`. See [`.env.example`](.env.example) for all settings.
+
+A tool call without a key, or a request with a refused token, gets a `401` that starts the client's OAuth flow. If the token can't be checked, the answer is a `503`. In all these cases a key in the path is used instead, if there is one. The server exchanges a token for its user's API key at SerpApi and keeps the answer for 60 seconds.
+
 ## Search tool
 
 The MCP server has one main search tool that supports all SerpApi engines and result types. You can find all available parameters on the [SerpApi API reference](https://serpapi.com/search-api).
