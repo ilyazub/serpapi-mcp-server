@@ -213,7 +213,7 @@ The `search` tool returns JSON by default. For hosts that support the [MCP Apps 
 - `search_table`: organic results as a sortable, searchable table.
 - `search_dashboard`: summary metrics, a source-breakdown chart, and a results table with a click-to-expand detail panel.
 
-Both accept the same `params` as `search`. Hosts that don't support MCP Apps simply ignore these tools.
+Both accept the same `params` as `search` and use the same guided input. On MCP 2026-07-28 hosts with form elicitation, the host asks for missing fields before the search runs. Declining or cancelling runs no search. Without form support, the app lists missing fields in an alert. Hosts that don't support MCP Apps simply ignore these tools.
 
 ## Troubleshooting
 

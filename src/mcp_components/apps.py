@@ -1,13 +1,15 @@
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 import asyncio
 
-from fastmcp.tools import tool
-from mcp.types import ToolAnnotations
+from fastmcp import Context
+from fastmcp.tools import ToolResult, tool
+from mcp.types import InputRequiredResult, ToolAnnotations
 from prefab_ui.actions import SetState
 from prefab_ui.app import PrefabApp
 from prefab_ui.components import (
@@ -34,6 +36,7 @@ from prefab_ui.components.charts import AreaChart, BarChart, ChartSeries, PieCha
 from prefab_ui.rx import STATE, Rx
 
 from src.mcp_components.tools import fetch_search_data, map_search_error
+from src.search_input import prepare_search_input
 
 
 # ---------------------------------------------------------------------------
@@ -914,11 +917,34 @@ def build_shopping_app(data: dict[str, Any]) -> PrefabApp:
 
 # Engine-specific app dispatch: maps engine names to their dedicated builders.
 # Falls back to the generic dashboard for unregistered engines.
-ENGINE_APP_BUILDERS: dict[str, Any] = {
+AppBuilder = Callable[[dict[str, Any]], PrefabApp]
+ENGINE_APP_BUILDERS: dict[str, AppBuilder] = {
     "google_flights": build_flights_app,
     "google_jobs": build_jobs_app,
     "google_shopping": build_shopping_app,
 }
+
+
+async def _search_app(
+    params: dict[str, Any] | None, ctx: Context | None, builder: AppBuilder
+) -> PrefabApp | InputRequiredResult:
+    try:
+        prepared = prepare_search_input(params or {}, ctx)
+        if isinstance(prepared, InputRequiredResult):
+            return prepared
+        if isinstance(prepared, ToolResult):
+            message = prepared.content[0].text
+            if prepared.is_error:
+                return _error_app(message)
+            with PrefabApp(title="Search cancelled") as app:
+                Text(content=message)
+            return app
+        data = await asyncio.to_thread(fetch_search_data, prepared)
+    except Exception as exc:
+        return _error_app(
+            str(exc) if isinstance(exc, RuntimeError) else map_search_error(exc)
+        )
+    return builder(data)
 
 
 @tool(
@@ -926,7 +952,7 @@ ENGINE_APP_BUILDERS: dict[str, Any] = {
     description=(
         "Interactive UI variant of `search`: returns organic results as a "
         "sortable, searchable table rendered in the conversation. Same params "
-        "as `search`. Use when the host supports MCP Apps and the user wants "
+        "and guided input as `search`. Use when the host supports MCP Apps and the user wants "
         "to browse results visually rather than read JSON."
     ),
     annotations=ToolAnnotations(
@@ -937,14 +963,10 @@ ENGINE_APP_BUILDERS: dict[str, Any] = {
         openWorldHint=True,
     ),
 )
-async def search_table(params: dict[str, Any] | None = None) -> PrefabApp:
-    try:
-        data = await asyncio.to_thread(fetch_search_data, params)
-    except Exception as exc:
-        return _error_app(
-            str(exc) if isinstance(exc, RuntimeError) else map_search_error(exc)
-        )
-    return build_table_app(data)
+async def search_table(
+    params: dict[str, Any] | None = None, ctx: Context | None = None
+) -> PrefabApp | InputRequiredResult:
+    return await _search_app(params, ctx, build_table_app)
 
 
 @tool(
@@ -952,7 +974,7 @@ async def search_table(params: dict[str, Any] | None = None) -> PrefabApp:
     description=(
         "Interactive dashboard variant of `search`: returns summary metrics, a "
         "source breakdown chart, and a results table with a click-to-expand "
-        "detail panel, all rendered in the conversation. Same params as "
+        "detail panel, all rendered in the conversation. Same params and guided input as "
         "`search`. Use for a richer visual overview of a query's results. "
         "Automatically selects an engine-specific dashboard when available "
         "(e.g. google_flights gets price intelligence charting)."
@@ -965,13 +987,11 @@ async def search_table(params: dict[str, Any] | None = None) -> PrefabApp:
         openWorldHint=True,
     ),
 )
-async def search_dashboard(params: dict[str, Any] | None = None) -> PrefabApp:
-    try:
-        data = await asyncio.to_thread(fetch_search_data, params)
-    except Exception as exc:
-        return _error_app(
-            str(exc) if isinstance(exc, RuntimeError) else map_search_error(exc)
-        )
+async def search_dashboard(
+    params: dict[str, Any] | None = None, ctx: Context | None = None
+) -> PrefabApp | InputRequiredResult:
     engine = (params or {}).get("engine", "google_light")
+    if not isinstance(engine, str):
+        return _error_app("Error: engine must be a string.")
     builder = ENGINE_APP_BUILDERS.get(engine, build_dashboard_app)
-    return builder(data)
+    return await _search_app(params, ctx, builder)

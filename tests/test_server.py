@@ -1065,15 +1065,21 @@ async def test_search_dashboard_returns_dashboard_app(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
-async def test_app_tools_accept_explicit_null_params(monkeypatch, name):
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_app_tools_accept_explicit_null_params(monkeypatch, name, mode):
     monkeypatch.setenv("SERPAPI_API_KEY", "KEY")
-    use_search(monkeypatch, lambda params: serp_results(_SAMPLE_PAYLOAD))
-    async with Client(server.mcp) as client:
+    searches = []
+    use_search(monkeypatch, searches.append)
+    async with Client(server.mcp, mode=mode) as client:
         tools = {tool.name: tool for tool in await client.list_tools()}
         schema = tools[name].input_schema["properties"]["params"]
         assert {"type": "null"} in schema["anyOf"]
         result = await client.call_tool(name, {"params": None})
+    assert not searches
     assert not result.is_error
+    view = json.dumps(result.structured_content["view"])
+    assert "Search failed" in view
+    assert "Missing Google Light parameters: q" in view
 
 
 async def test_search_table_without_api_key_renders_error_app(monkeypatch):
@@ -1170,6 +1176,19 @@ async def test_app_filter_keeps_http_error_detail(monkeypatch, restrictor):
     assert restrictor.rstrip(",") in captured["json_restrictor"]
     assert ",," not in captured["json_restrictor"]
     assert params["json_restrictor"] == restrictor
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+async def test_app_tools_do_not_search_with_missing_params(monkeypatch, name):
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    searches = []
+    use_search(monkeypatch, searches.append)
+    app = await getattr(mcp_apps, name)(
+        params={"engine": "google_flights", "departure_id": "SFO", "arrival_id": "JFK"}
+    )
+    assert searches == []
+    assert app.title == "Search error"
+    assert "outbound_date, return_date" in ui_json(app)
 
 
 # --- MCP Apps: Flights-specific helpers and builder -------------------------
@@ -1497,7 +1516,13 @@ async def test_search_dashboard_dispatches_to_flights(monkeypatch):
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
     use_search(monkeypatch, lambda params: serp_results(_SAMPLE_FLIGHTS_PAYLOAD))
     app = await mcp_apps.search_dashboard(
-        params={"engine": "google_flights", "departure_id": "SFO", "arrival_id": "JFK"}
+        params={
+            "engine": "google_flights",
+            "departure_id": "SFO",
+            "arrival_id": "JFK",
+            "outbound_date": "2026-07-01",
+            "return_date": "2026-07-08",
+        }
     )
     assert "SFO → JFK" in app.title
     body = ui_json(app)
