@@ -90,13 +90,7 @@ Configure Claude Desktop:
 
 Get your API key: [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key)
 
-For deployments behind a TLS-terminating proxy, set `MCP_PUBLIC_ORIGIN` to the
-external origin (for example, `https://mcp.example.com`, without a path).
-OAuth discovery and the authentication challenge use this origin rather than the
-internal HTTP connection. The hosted deployment sets `https://mcp.serpapi.com`.
-Without it, direct connections use the request's scheme and host.
-Configuration can be supplied through environment variables or `.env`; environment
-variables take precedence. See [`.env.example`](.env.example) for the OAuth settings.
+Behind a TLS-terminating proxy, set `MCP_PUBLIC_ORIGIN` to the external origin, such as `https://mcp.example.com`, so OAuth discovery advertises it. See [`.env.example`](.env.example) for all settings.
 
 ### Claude Desktop Extension (MCP bundle)
 
@@ -133,22 +127,9 @@ curl "https://mcp.serpapi.com/your_key/mcp" -d '...'
 
 No key is needed to connect, list tools or read resources. `search` and the App tools need one and return an error without it, or, with OAuth enabled, a `401` challenge that starts the client's OAuth flow.
 
-### OAuth and existing API keys
+### OAuth
 
-Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to enable OAuth bearer
-tokens. The server introspects them at `MCP_OAUTH_INTROSPECTION_URL`, which
-defaults to `${MCP_OAUTH_AUTHORIZATION_SERVER}/oauth/introspect`
-(`MCP_OAUTH_AUTHORIZATION_SERVER` defaults to `https://serpapi.com`).
-
-Existing bearer API keys continue to work: if introspection does not resolve a
-bearer value, the server verifies it using the [SerpApi Account API](https://serpapi.com/account-api)
-before accepting it as a raw key. Unverified values are rejected with `401`;
-failed OAuth tokens are never blindly forwarded to search as API keys.
-Successful resolutions (OAuth tokens and legacy keys alike) are cached for
-`MCP_BEARER_AUTH_CACHE_TTL` seconds (default: 60) so repeat requests from the
-same client don't re-hit the authorization server or Account API each time;
-rejections are always re-checked. Path-based keys and deployments without
-OAuth credentials retain their existing behavior.
+Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to also accept OAuth access tokens as Bearer values. The server exchanges a token for its user's API key at SerpApi, and keeps the answer for 60 seconds. A refused token gets a `401` that starts the client's OAuth flow; if SerpApi can't be reached to check it, the answer is `503`. API keys work the same with or without OAuth.
 
 ## Search tool
 
