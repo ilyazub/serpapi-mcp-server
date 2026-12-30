@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src import engine_catalog
+from src import engine_catalog, server
 from tests.catalog_support import write_catalog
 
 
@@ -53,3 +53,9 @@ def use_protocol_catalog(monkeypatch, protocol_catalog):
         )
 
     monkeypatch.setattr(engine_catalog, "fetch_props", unexpected_fetch)
+
+
+@pytest.fixture(autouse=True)
+def oauth_off(monkeypatch):
+    """A developer's .env may enable OAuth, which would introspect test keys."""
+    monkeypatch.setattr(server, "OAUTH_ENABLED", False)

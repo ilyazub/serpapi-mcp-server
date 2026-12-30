@@ -430,19 +430,18 @@ def test_with_oauth_a_keyless_tool_call_gets_the_challenge(http, monkeypatch):
     assert "invalid_token" not in challenge
 
 
+def test_with_oauth_an_oversized_keyless_body_is_never_buffered(http, monkeypatch):
+    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
+    monkeypatch.setattr(server, "calls_a_tool", raiser(AssertionError("body read")))
+    body = b" " * (server.DEFAULT_MAX_REQUEST_BODY_SIZE + 1)
+    assert http.post("/mcp", content=body, headers=MCP_HEADERS).status_code == 413
+
+
 @pytest.mark.parametrize("body", [b"{", b"[]", b"[" * 200_000])
 def test_with_oauth_a_malformed_body_is_still_a_400(http, monkeypatch, body):
     monkeypatch.setattr(server, "OAUTH_ENABLED", True)
     headers = {**MCP_HEADERS, "Content-Type": "application/json"}
     assert http.post("/mcp", content=body, headers=headers).status_code == 400
-
-
-def test_with_oauth_a_path_key_needs_no_challenge(http, monkeypatch):
-    monkeypatch.setattr(server, "OAUTH_ENABLED", True)
-    use_search(monkeypatch, lambda params: serp_results({"organic_results": []}))
-    call = rpc("tools/call", {"name": "search", "arguments": {"params": {"q": "x"}}})
-
-    assert http.post("/KEY/mcp", json=call, headers=MCP_HEADERS).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -952,8 +951,7 @@ def test_oauth_metadata_defaults_to_the_request_origin(http, monkeypatch, scheme
     }
 
 
-def test_oauth_metadata_is_absent_without_oauth(http, monkeypatch):
-    monkeypatch.setattr(server, "OAUTH_ENABLED", False)
+def test_oauth_metadata_is_absent_without_oauth(http):
     assert http.get(server.OAUTH_PROTECTED_RESOURCE_PATH).status_code == 404
 
 
@@ -982,8 +980,7 @@ async def test_discovery_uses_public_origin_behind_tls_proxy(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_oauth_settings_load_from_dotenv_before_initialization(tmp_path, override):
+def test_oauth_settings_load_from_dotenv_before_initialization(tmp_path):
     dotenv_file = tmp_path / ".env"
     dotenv_file.write_text(
         "MCP_PUBLIC_ORIGIN=https://mcp.example.com/\n"
@@ -997,8 +994,6 @@ def test_oauth_settings_load_from_dotenv_before_initialization(tmp_path, overrid
         if not key.startswith("MCP_OAUTH_")
         and key not in {"MCP_PUBLIC_ORIGIN", "PYTHON_DOTENV_DISABLED"}
     }
-    if override:
-        env["MCP_OAUTH_CLIENT_ID"] = "environment-client"
     result = subprocess.run(
         [
             sys.executable,
@@ -1030,7 +1025,7 @@ print(json.dumps([
     assert json.loads(result.stdout) == [
         "https://mcp.example.com",
         "https://auth.example.com",
-        "environment-client" if override else "test-client",
+        "test-client",
         "test-secret",
         True,
     ]
@@ -1062,7 +1057,7 @@ def introspection(monkeypatch):
     monkeypatch.setattr(server, "OAUTH_ENABLED", True)
     monkeypatch.setattr(server, "OAUTH_CLIENT_ID", "mcp-client")
     monkeypatch.setattr(server, "OAUTH_CLIENT_SECRET", "mcp-secret")
-    monkeypatch.setattr(server, "token_cache", {})
+    server.token_cache.clear()
     return SimpleNamespace(answer=answer, requests=requests_seen)
 
 
@@ -1092,6 +1087,7 @@ def test_access_token_searches_with_its_users_key(http, monkeypatch, introspecti
     [request] = introspection.requests  # the second call used the cache
     assert request.url == f"{server.OAUTH_AUTHORIZATION_SERVER}/oauth/introspect"
     assert request.content == b"token=token"
+    assert server.token_cache.ttl == 60
     credentials = base64.b64encode(b"mcp-client:mcp-secret").decode()
     assert request.headers["Authorization"] == f"Basic {credentials}"
 

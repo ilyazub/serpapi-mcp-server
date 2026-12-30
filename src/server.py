@@ -21,6 +21,10 @@ from starlette.responses import JSONResponse
 
 from fastmcp import FastMCP
 from fastmcp.server.providers import FileSystemProvider
+from mcp.server.transport_security import (
+    DEFAULT_MAX_REQUEST_BODY_SIZE,
+    RequestBodyLimitMiddleware,
+)
 from mcp.types import Icon
 
 from src.engine_catalog import ensure_engines
@@ -149,7 +153,7 @@ async def introspect_token(token: str) -> str | None:
         body = response.json()
         api_key = body["api_key"] if body["active"] else None
     except (httpx2.HTTPError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("OAuth introspection failed (%s)", type(exc).__name__)
+        logger.warning("OAuth introspection failed: %r", exc)
         raise IntrospectionUnavailable from exc
 
     if api_key:
@@ -284,7 +288,10 @@ middleware = [
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["WWW-Authenticate"],
     ),
+    # ApiKeyMiddleware reads the body, so the MCP app's own limit comes too late.
+    Middleware(RequestBodyLimitMiddleware, max_body_size=DEFAULT_MAX_REQUEST_BODY_SIZE),
     Middleware(ApiKeyMiddleware),
 ]
 starlette_app = mcp.http_app(

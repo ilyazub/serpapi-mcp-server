@@ -90,8 +90,6 @@ Configure Claude Desktop:
 
 Get your API key: [serpapi.com/manage-api-key](https://serpapi.com/manage-api-key)
 
-Behind a TLS-terminating proxy, set `MCP_PUBLIC_ORIGIN` to the external origin, such as `https://mcp.example.com`, so OAuth discovery advertises it. See [`.env.example`](.env.example) for all settings.
-
 ### Claude Desktop Extension (MCP bundle)
 
 For a local, one-click install, download the `.mcpb` bundle from the [latest release](https://github.com/serpapi/serpapi-mcp/releases/latest) and open it with Claude Desktop (or drop it onto **Settings → Extensions**). Claude Desktop asks for your SerpApi API key during install, stores it as a sensitive setting, and runs the server locally over stdio. It provisions Python and dependencies with uv at install time. The same bundle works on macOS, Windows and Linux.
@@ -125,11 +123,13 @@ curl "https://mcp.serpapi.com/mcp" -H "Authorization: Bearer your_key" -d '...'
 curl "https://mcp.serpapi.com/your_key/mcp" -d '...'
 ```
 
-No key is needed to connect, list tools or read resources. `search` and the App tools need one and return an error without it, or, with OAuth enabled, a `401` challenge that starts the client's OAuth flow.
+No key is needed to connect, list tools or read resources. `search` and the App tools need one and return an error without it.
 
 ### OAuth
 
-Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to also accept OAuth access tokens as Bearer values. The server exchanges a token for its user's API key at SerpApi, and keeps the answer for 60 seconds. A refused token gets a `401` that starts the client's OAuth flow; if SerpApi can't be reached to check it, the answer is `503`. API keys work the same with or without OAuth.
+Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to also accept OAuth access tokens as Bearer values; API keys work as before. Behind a TLS-terminating proxy, also set `MCP_PUBLIC_ORIGIN` to the external origin, such as `https://mcp.example.com`. See [`.env.example`](.env.example) for all settings.
+
+A tool call without a key, or any request with a refused token, gets a `401` that starts the client's OAuth flow. If the token can't be checked, the answer is a `503`. The server exchanges a token for its user's API key at SerpApi and keeps the answer for 60 seconds.
 
 ## Search tool
 
