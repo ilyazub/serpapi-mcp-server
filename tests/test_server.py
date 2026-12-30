@@ -6,6 +6,7 @@ Request), so the suite pins the actual library contract without a network call
 or an API key.
 """
 
+import asyncio
 import html
 import json
 import os
@@ -16,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.error import URLError
 
-import httpx
+import httpx2
 import pytest
 import requests
 import serpapi
@@ -44,8 +45,10 @@ def make_serpapi_http_error(
     resp.status_code = status
     resp.reason = reason
     resp.url = url
-    resp._content = json.dumps(body).encode()
-    resp.headers["Content-Type"] = "application/json"
+    resp._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    resp.headers["Content-Type"] = (
+        "text/plain" if isinstance(body, bytes) else "application/json"
+    )
     try:
         resp.raise_for_status()
     except requests.exceptions.HTTPError as exc:
@@ -86,7 +89,9 @@ def use_request(monkeypatch, request):
 
 
 def use_search(monkeypatch, fn):
-    monkeypatch.setattr(mcp_tools.serpapi, "search", fn)
+    monkeypatch.setattr(
+        mcp_tools.serpapi, "search", lambda params, *, timeout: fn(params)
+    )
 
 
 async def test_filesystem_provider_registers_tools_apps_and_resources():
@@ -753,6 +758,33 @@ async def test_search_caller_overrides_default_engine(monkeypatch):
     assert captured["engine"] == "google_news"
 
 
+@pytest.mark.parametrize(
+    "tool,params,expected_timeout",
+    [
+        (mcp_tools.search, {"q": "coffee"}, 100),
+        (mcp_tools.search, {"engine": "extract", "url": "https://example.com"}, 125),
+        (mcp_tools.extract, {"url": "https://example.com", "timeout": 120000}, 125),
+    ],
+)
+async def test_upstream_timeout_by_engine(monkeypatch, tool, params, expected_timeout):
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    calls = []
+
+    def request(self, *, params, timeout=None, **kwargs):
+        calls.append((timeout, params.get("timeout")))
+        raise requests.exceptions.ReadTimeout()
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    result = await tool(params=params)
+
+    assert calls == [(expected_timeout, params.get("timeout"))]
+    assert result.is_error
+    assert (
+        result.content[0].text
+        == "Error: Could not reach SerpApi: the request timed out."
+    )
+
+
 async def test_search_ignores_caller_supplied_api_key(monkeypatch):
     # Caller-supplied api_key must never override the authenticated key.
     captured = {}
@@ -782,7 +814,11 @@ async def test_search_apps_ignore_caller_supplied_api_key(monkeypatch):
     assert captured["api_key"] == "TRUSTED"
 
 
-async def test_search_apps_force_json_output(monkeypatch):
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"json_restrictor": None}, {"json_restrictor": ""}, {"json_restrictor": "  "}],
+)
+async def test_search_apps_force_json_without_restricting_results(monkeypatch, options):
     captured = {}
 
     def capture(params):
@@ -791,37 +827,43 @@ async def test_search_apps_force_json_output(monkeypatch):
 
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
     use_search(monkeypatch, capture)
-    await mcp_apps.search_table(params={"q": "x", "output": "md"})
+    await mcp_apps.search_table(params={"q": "x", "output": "md", **options})
 
     assert captured["output"] == "json"
+    assert captured.get("json_restrictor") == options.get("json_restrictor")
 
 
 @pytest.mark.parametrize(
-    "status, fragment",
+    "status, message",
     [
-        (429, "Rate limit exceeded"),
-        (401, "Invalid SerpApi API key"),
-        (403, "forbidden"),
+        (429, "Your account has run out of searches."),
+        (401, "Invalid API key."),
+        (403, "This account has been deleted."),
     ],
 )
-async def test_search_maps_real_http_errors(monkeypatch, status, fragment):
+async def test_search_maps_real_http_errors(monkeypatch, status, message):
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
-    use_search(monkeypatch, raiser(make_serpapi_http_error(status, {"error": "x"})))
+    use_search(monkeypatch, raiser(make_serpapi_http_error(status, {"error": message})))
     out = await mcp_tools.search(params={"q": "x"})
     assert out.is_error
-    assert out.content[0].text.startswith("Error:")
-    assert fragment in out.content[0].text
+    assert out.content[0].text == f"Error: SerpApi HTTP {status}: {message}"
+    assert out.structured_content == {"result": out.content[0].text}
 
 
-async def test_search_unmapped_http_error_returns_json_body(monkeypatch):
-    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
-    use_search(
-        monkeypatch, raiser(make_serpapi_http_error(500, {"error": "server boom"}))
+async def test_search_ignores_status_digits_in_request_url(monkeypatch):
+    use_request(monkeypatch, real_request(state={"api_key": "a429b403"}))
+    err = make_serpapi_http_error(
+        400,
+        {"error": "Unsupported `foo` parameter."},
+        reason="Bad Request",
+        url="https://serpapi.com/search?q=401k+rules&api_key=a429b403",
     )
-    out = await mcp_tools.search(params={"q": "x"})
+    use_search(monkeypatch, raiser(err))
+    out = await mcp_tools.search(params={"q": "401k rules"})
     assert out.is_error
-    assert out.content[0].text.startswith("Error:")
-    assert "server boom" in out.content[0].text
+    assert (
+        out.content[0].text == "Error: SerpApi HTTP 400: Unsupported `foo` parameter."
+    )
 
 
 async def test_search_generic_exception_uses_extractor(monkeypatch):
@@ -943,10 +985,10 @@ async def test_oauth_protected_resource_handler_returns_metadata(monkeypatch):
 async def test_discovery_uses_public_origin_behind_tls_proxy(monkeypatch):
     monkeypatch.setattr(server, "PUBLIC_ORIGIN", "https://mcp.example.com")
     monkeypatch.setattr(server, "OAUTH_INTROSPECTION_ENABLED", True)
-    transport = httpx.ASGITransport(
+    transport = httpx2.ASGITransport(
         app=server.starlette_app, client=("10.0.1.23", 12345)
     )
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         transport=transport,
         base_url="http://internal:8000",
         headers={"X-Forwarded-Proto": "https"},
@@ -1034,7 +1076,7 @@ class FakeIntrospectionResponse:
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise httpx.HTTPStatusError("error", request=None, response=self)
+            raise httpx2.HTTPStatusError("error", request=None, response=self)
 
     def json(self):
         return self._json_body
@@ -1062,7 +1104,7 @@ async def test_introspect_token_returns_api_key_for_active_token(monkeypatch):
     monkeypatch.setattr(server, "OAUTH_CLIENT_SECRET", "mcp-secret")
     response = FakeIntrospectionResponse({"active": True, "api_key": "USER_KEY"})
     monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: FakeAsyncClient(response=response)
+        httpx2, "AsyncClient", lambda **kw: FakeAsyncClient(response=response)
     )
     assert await server.introspect_token("some-token") == "USER_KEY"
 
@@ -1070,16 +1112,16 @@ async def test_introspect_token_returns_api_key_for_active_token(monkeypatch):
 async def test_introspect_token_returns_none_for_inactive_token(monkeypatch):
     response = FakeIntrospectionResponse({"active": False})
     monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: FakeAsyncClient(response=response)
+        httpx2, "AsyncClient", lambda **kw: FakeAsyncClient(response=response)
     )
     assert await server.introspect_token("revoked-token") is None
 
 
 async def test_introspect_token_returns_none_on_http_error(monkeypatch):
     monkeypatch.setattr(
-        httpx,
+        httpx2,
         "AsyncClient",
-        lambda **kw: FakeAsyncClient(exc=httpx.ConnectError("down")),
+        lambda **kw: FakeAsyncClient(exc=httpx2.ConnectError("down")),
     )
     assert await server.introspect_token("some-token") is None
 
@@ -1176,11 +1218,11 @@ async def test_bearer_fallback_only_accepts_verified_keys(
 ):
     monkeypatch.setattr(server, "OAUTH_INTROSPECTION_ENABLED", True)
     monkeypatch.setattr(
-        httpx,
+        httpx2,
         "AsyncClient",
         lambda **kw: FakeAsyncClient(
             response=FakeIntrospectionResponse({"active": False}),
-            exc=httpx.ConnectError("down") if introspection_down else None,
+            exc=httpx2.ConnectError("down") if introspection_down else None,
         ),
     )
 
@@ -1264,7 +1306,7 @@ async def test_api_key_validation_fails_closed_without_logging_keys(
 )
 async def test_introspection_rejects_malformed_responses(monkeypatch, body):
     monkeypatch.setattr(
-        httpx,
+        httpx2,
         "AsyncClient",
         lambda **kw: FakeAsyncClient(response=FakeIntrospectionResponse(body)),
     )
@@ -1275,24 +1317,63 @@ async def test_introspection_rejects_malformed_responses(monkeypatch, body):
 
 
 @pytest.mark.parametrize(
-    "status, fragment",
+    "status, body, fragments",
     [
-        (429, "Rate limit exceeded"),
-        (401, "Invalid SerpApi API key"),
-        (403, "forbidden"),
+        (400, {}, ("required parameter",)),
+        (401, {"error": " "}, ("valid", "API key")),
+        (403, {}, ("permission", "deleted")),
+        (404, {}, ("resource", "does not exist")),
+        (410, {}, ("expired", "archive")),
+        (429, {"error": None}, ("hourly throughput", "run out of searches")),
+        (500, {}, ("support@serpapi.com",)),
+        (503, b"<html>Service unavailable</html>", ("support@serpapi.com",)),
     ],
 )
-def test_map_search_error_maps_known_statuses(status, fragment):
-    out = mcp_tools.map_search_error(make_serpapi_http_error(status, {"error": "x"}))
-    assert out.startswith("Error:")
-    assert fragment in out
+def test_map_search_error_uses_documented_fallback(status, body, fragments):
+    out = mcp_tools.map_search_error(make_serpapi_http_error(status, body))
+    assert out.startswith(f"Error: SerpApi HTTP {status}: ")
+    for fragment in fragments:
+        assert fragment in out
 
 
-def test_map_search_error_falls_back_to_json_body():
-    out = mcp_tools.map_search_error(
-        make_serpapi_http_error(500, {"error": "server boom"})
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (
+            {"error": "Upstream gateway unavailable."},
+            "Error: SerpApi HTTP 502: Upstream gateway unavailable.",
+        ),
+        ({"error": {"detail": "not a message"}}, "Error: SerpApi HTTP 502."),
+    ],
+)
+def test_map_search_error_handles_undocumented_status(body, expected):
+    assert mcp_tools.map_search_error(make_serpapi_http_error(502, body)) == expected
+
+
+@pytest.mark.parametrize(
+    "exception_type",
+    [serpapi.exceptions.HTTPConnectionError, serpapi.exceptions.TimeoutError],
+)
+def test_map_search_error_handles_no_response_without_echoing_url(exception_type):
+    err = exception_type(
+        requests.exceptions.RequestException("failed for /search?api_key=a429b403")
     )
-    assert "server boom" in out
+    out = mcp_tools.map_search_error(err)
+    assert out.startswith("Error: Could not reach SerpApi")
+    assert "a429b403" not in out
+
+
+def test_map_search_error_ignores_status_digits_in_url():
+    # The request URL carries the query and the API key, so it can contain
+    # "401", "403" or "429" when the status is something else.
+    out = mcp_tools.map_search_error(
+        make_serpapi_http_error(
+            400,
+            {"error": "Unsupported `foo` parameter."},
+            url="https://serpapi.com/search?q=401k+rules&api_key=a429b403",
+        )
+    )
+    assert "Unsupported `foo` parameter." in out
 
 
 def test_map_search_error_handles_generic_exception():
@@ -1423,10 +1504,90 @@ async def test_search_table_without_api_key_renders_error_app(monkeypatch):
 
 async def test_search_dashboard_maps_http_error_to_error_app(monkeypatch):
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
-    use_search(monkeypatch, raiser(make_serpapi_http_error(429, {"error": "x"})))
+    message = "Your account has run out of searches."
+    use_search(monkeypatch, raiser(make_serpapi_http_error(429, {"error": message})))
     app = await mcp_apps.search_dashboard(params={"q": "x"})
     assert app.title == "Search error"
-    assert "Rate limit exceeded" in ui_json(app)
+    assert f"Error: SerpApi HTTP 429: {message}" in ui_json(app)
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        (
+            serp_results(
+                {"search_metadata": {"status": "Error"}, "error": "Search failed"}
+            ),
+            "Error: Search failed",
+        ),
+        (serp_results({"error": "Search failed"}), "Error: Search failed"),
+        (
+            "<html></html>",
+            "Error: SerpApi returned text when JSON output was requested.",
+        ),
+    ],
+    ids=["error status", "no metadata", "text"],
+)
+async def test_app_tools_render_failed_searches_as_errors(
+    monkeypatch, name, response, message
+):
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    use_search(monkeypatch, lambda params: response)
+    app = await getattr(mcp_apps, name)(params={"q": "x"})
+    assert app.title == "Search error"
+    assert message in ui_json(app)
+
+
+@pytest.mark.parametrize(
+    "name, title",
+    [("search_table", "Search results"), ("search_dashboard", "Search dashboard")],
+)
+@pytest.mark.parametrize("restrictor", [None, "organic_results,error"])
+async def test_app_tools_keep_successful_searches_without_results(
+    monkeypatch, name, title, restrictor
+):
+    def search(params):
+        fields = params.get("json_restrictor")
+        payload = {"error": "Google hasn't returned any results for this query."}
+        if not fields or "search_metadata.status" in fields.split(","):
+            payload["search_metadata"] = {"status": "Success"}
+        return serp_results(payload)
+
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    use_search(monkeypatch, search)
+    params = {"q": "x"}
+    if restrictor:
+        params["json_restrictor"] = restrictor
+    app = await getattr(mcp_apps, name)(params=params)
+    assert app.title == title
+
+
+@pytest.mark.parametrize(
+    "restrictor", ["organic_results[].{title, snippet}", "organic_results,"]
+)
+async def test_app_filter_keeps_http_error_detail(monkeypatch, restrictor):
+    message = "The requested URL returned a non-HTML response."
+    captured = {}
+
+    def search(params):
+        captured.update(params)
+        fields = params["json_restrictor"]
+        body = {"error": message} if "error" in fields.split(",") else {}
+        raise make_serpapi_http_error(503, body)
+
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    use_search(monkeypatch, search)
+    params = {
+        "engine": "extract",
+        "url": "https://example.com/favicon.ico",
+        "json_restrictor": restrictor,
+    }
+    app = await mcp_apps.search_table(params=params)
+    assert f"Error: SerpApi HTTP 503: {message}" in ui_json(app)
+    assert restrictor.rstrip(",") in captured["json_restrictor"]
+    assert ",," not in captured["json_restrictor"]
+    assert params["json_restrictor"] == restrictor
 
 
 # --- MCP Apps: Flights-specific helpers and builder -------------------------
@@ -2572,3 +2733,15 @@ async def test_search_dashboard_dispatches_to_shopping(monkeypatch):
     body = ui_json(app)
     assert "BarChart" in body
     assert "Best Buy" in body
+
+
+def test_path_key_url_still_routes_when_a_bearer_header_is_also_sent():
+    async def call_next(request):
+        return request
+
+    request = real_request("/path-key/mcp", {"Authorization": "Bearer header-key"})
+    seen = asyncio.run(server.ApiKeyMiddleware(app=None).dispatch(request, call_next))
+
+    assert seen.scope["path"] == "/mcp"
+    assert seen.scope["raw_path"] == b"/mcp"
+    assert seen.state.api_key == "header-key"

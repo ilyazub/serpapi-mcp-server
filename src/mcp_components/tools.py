@@ -13,6 +13,25 @@ from serpapi.models import SerpResults
 from src.search_input import prepare_search_input
 
 
+SEARCH_TIMEOUT_SECONDS = 100
+EXTRACT_TIMEOUT_SECONDS = 125
+
+_SERVER_ERROR = (
+    "SerpApi encountered a server error. Contact support@serpapi.com for assistance."
+)
+# https://serpapi.com/api-status-and-error-codes
+_SERPAPI_HTTP_FALLBACKS = {
+    400: "SerpApi could not process the request. Check for missing required parameters.",
+    401: "No valid SerpApi API key was provided.",
+    403: "This account does not have permission to make the request. It may have been deleted.",
+    404: "The requested resource does not exist.",
+    410: "The search expired and was deleted from the archive.",
+    429: "The hourly throughput limit was exceeded or the account has run out of searches.",
+    500: _SERVER_ERROR,
+    503: _SERVER_ERROR,
+}
+
+
 def extract_error_response(exception) -> str:
     """
     Helper function to extract meaningful error information from nested exceptions.
@@ -51,27 +70,23 @@ def extract_error_response(exception) -> str:
     return str(exception)
 
 
-def map_search_error(exception) -> str:
+def map_search_error(exception: Exception) -> str:
     """Map a SerpApi/transport exception to a user-facing 'Error: ...' string.
 
     Shared by the text `search` tool and the App tools so all entry points
     surface identical messages for the same upstream failure.
     """
+    if isinstance(exception, serpapi.exceptions.TimeoutError):
+        return "Error: Could not reach SerpApi: the request timed out."
     if isinstance(exception, serpapi.exceptions.HTTPError):
-        text = str(exception)
-        if "429" in text:
-            return "Error: Rate limit exceeded. Please try again later."
-        if "401" in text:
-            return (
-                "Error: Invalid SerpApi API key. "
-                "Check the key in the request path or Authorization header, "
-                "or in SERPAPI_API_KEY for stdio hosts."
-            )
-        if "403" in text:
-            return (
-                "Error: SerpApi API key forbidden. "
-                "Verify your subscription and key validity."
-            )
+        # str(exception) holds the request URL, query and API key included.
+        status = exception.status_code
+        if status == -1:
+            return "Error: Could not reach SerpApi."
+        detail = exception.error.strip() if isinstance(exception.error, str) else None
+        message = detail or _SERPAPI_HTTP_FALLBACKS.get(status)
+        prefix = f"Error: SerpApi HTTP {status}"
+        return f"{prefix}: {message}" if message else f"{prefix}."
     return f"Error: {extract_error_response(exception)}"
 
 
@@ -118,6 +133,7 @@ search_tool_description = """Universal search tool supporting all SerpApi engine
         Searches can request missing engine parameters from supporting clients using the engine catalog and engine-specific rules.
         Flights collect airports and dates, and directions collect missing endpoints.
         Hotels require stay dates and either a destination query or a property_token from an earlier result.
+        YouTube filters and queryless feeds can use sp alone. When paginating a text search, repeat the original search_query with sp.
         Other clients receive a missing-parameter error. Cancellation does not run a search.
 
     Examples:
@@ -140,7 +156,7 @@ search_tool_description = """Universal search tool supporting all SerpApi engine
         - bing
         - yahoo
         - duckduckgo
-        - youtube_search
+        - youtube
         - baidu
         - ebay
     """
@@ -206,19 +222,10 @@ async def search(
             return _text_result(prepared.content[0].text, is_error=prepared.is_error)
         params = prepared
         response = await asyncio.to_thread(fetch_search_response, params)
-        if isinstance(response, str):
-            if output == "md":
-                return _text_result(content=response)
-            return _text_result(
-                content="Error: SerpApi returned text when JSON output was requested.",
-                is_error=True,
-            )
+        if isinstance(response, str) and output == "md":
+            return _text_result(content=response)
 
-        data = response.as_dict()
-        # Successful searches with no results can also contain an error message.
-        status = data.get("search_metadata", {}).get("status")
-        if data.get("error") and status != "Success":
-            return _text_result(content=f"Error: {data['error']}", is_error=True)
+        data = _json_data(response)
 
         # Apply mode-specific filtering
         if mode == "compact":
@@ -348,11 +355,36 @@ def fetch_search_response(params: dict[str, Any] | None) -> SerpResults | str:
         **(params or {}),
         "api_key": api_key,
     }
+    # Extract's params["timeout"] is a separate page fetch limit in milliseconds.
+    timeout = (
+        EXTRACT_TIMEOUT_SECONDS
+        if search_params["engine"] == "extract"
+        else SEARCH_TIMEOUT_SECONDS
+    )
     # The SDK returns raw text for non-JSON responses, including Markdown.
-    return serpapi.search(search_params)
+    return serpapi.search(search_params, timeout=timeout)
+
+
+def _json_data(response: SerpResults | str) -> dict[str, Any]:
+    """Return the data of a JSON response. Raises RuntimeError if the search failed."""
+    if isinstance(response, str):
+        raise RuntimeError(
+            "Error: SerpApi returned text when JSON output was requested."
+        )
+
+    data = response.as_dict()
+    # Successful searches with no results can also contain an error message.
+    status = data.get("search_metadata", {}).get("status")
+    if data.get("error") and status != "Success":
+        raise RuntimeError(f"Error: {data['error']}")
+    return data
 
 
 def fetch_search_data(params: dict[str, Any] | None) -> dict[str, Any]:
     """Return structured JSON data for MCP Apps, regardless of text output params."""
     json_params = {**(params or {}), "output": "json"}
-    return fetch_search_response(json_params).as_dict()
+    restrictor = json_params.get("json_restrictor")
+    if isinstance(restrictor, str) and restrictor.strip():
+        # Keep failure details and status together. Prefix so a trailing comma stays valid.
+        json_params["json_restrictor"] = f"search_metadata.status,error,{restrictor}"
+    return _json_data(fetch_search_response(json_params))

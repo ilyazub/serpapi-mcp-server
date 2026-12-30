@@ -73,7 +73,7 @@ codex mcp add serpapi --url https://mcp.serpapi.com/mcp --bearer-token-env-var S
 ```bash
 git clone https://github.com/serpapi/serpapi-mcp.git
 cd serpapi-mcp
-uv sync && uv run src/server.py
+uv sync && uv run python -m src.server
 ```
 
 Configure Claude Desktop:
@@ -153,7 +153,7 @@ OAuth credentials retain their existing behavior.
 ## Search tool
 
 The MCP server has one main search tool that supports all SerpApi engines and result types. You can find all available parameters on the [SerpApi API reference](https://serpapi.com/search-api).
-Engine parameter schemas are also exposed as MCP resources: `serpapi://engines` (index) and `serpapi://engines/<engine>`.
+Engine parameter schemas are also exposed as MCP resources: `serpapi://engines` (index) and `serpapi://engines/<engine>`. Each engine schema describes the engine's parameters, with their options and whether they are required. Where the SerpApi Playground lists a default, the schema gives it as `default`: the value SerpApi uses when you leave the parameter out. The schemas give no default for `engine` and mark it required, because this server uses `google_light` when a call leaves it out.
 Clients that support [argument completion](https://gofastmcp.com/servers/completions) can request engine-name suggestions for `serpapi://engines/{engine_name}`. For example, the prefix `google_f` suggests matching engine identifiers. This completes the resource URI parameter, not arbitrary search queries.
 
 The parameters you can provide are specific for each API engine. Some sample parameters are provided below:
@@ -191,9 +191,15 @@ Search responses preserve the existing MCP `structuredContent.result` string and
 
 - [Google Flights](https://serpapi.com/google-flights-api): departure and arrival identifiers, departure date, and a return date for round trips. Dates and airport identifiers are checked. Token-based searches, multi-city itineraries, and `selected_flights_json` retain their existing behavior.
 - [Google Hotels](https://serpapi.com/google-hotels-api): supply a destination or hotel query, or use the `property_token` string from an earlier result instead of `q`. Both paths require check-in and check-out dates, with check-out after check-in. Guest counts and other optional filters keep the caller's values or the API defaults.
+- [Google Maps](https://serpapi.com/google-maps-api): prefer `place_id` or `data_cid` for a place lookup without `q`. A legacy `data` link containing a place's `data_id` also works with `type=place` or with `type` omitted or blank. Coordinates alone do not identify a place. If you explicitly set `type=search` on a `data` link, supply `q`.
 - [Google Maps Directions](https://serpapi.com/google-maps-directions-api): missing start and destination addresses. Coordinates or place data IDs already supplied satisfy the corresponding endpoint.
+- [Google Images](https://serpapi.com/google-images-api): in live searches, a related-images link's `tbs=rimg:…` value worked without `q`, both for `google_images` and for `engine=google` in image mode (`tbm=isch` or `udm=2`). The catalog does not document this exception. Ordinary size or date filters still need `q`.
+- [Google Scholar Author](https://serpapi.com/google-scholar-author-citation): use `view_op=view_citation` with the article's `citation_id` to retrieve it without repeating `author_id`.
+- [Google Shopping Light](https://serpapi.com/google-shopping-light-api): pass the returned `shoprs` filter string instead of `q`, preserving any `||` separators.
+- [Google Trends](https://serpapi.com/google-trends-api): pass `cat` instead of `q` for category time series, related queries, or related topics. An omitted or blank `data_type` selects the default time series. Category `0` (all categories) works for related queries and topics only. Both geographic breakdown modes still require `q`.
+- [YouTube](https://serpapi.com/youtube-video-results#api-examples-filtered-results-without-search-query): a filter such as `sp=EgJAAQ%253D%253D` returns live videos without `search_query`. Pass `sp` unchanged. For pagination, repeat `search_query` if the original search used one; a page token from a queryless feed can be used on its own.
 - [YouTube Music](https://serpapi.com/youtube-music-pagination): to paginate, start with `q` and a `filter`. The default `complete` JSON response includes `serpapi_pagination.next_page_token` when another page is available; `compact` JSON omits it. Pass that value as `next_page_token` with the same `filter` to continue without repeating `q`.
-- Other catalog engines use their required fields, such as YouTube's `search_query`, Yelp's `find_loc`, and Amazon's `k`. Engine rules account for known defaults and alternatives, including Amazon category nodes, eBay categories, and Google Scholar citation searches.
+- Other catalog engines use their required fields, such as Yelp's `find_loc` and Amazon's `k`. Engine rules account for known defaults and alternatives, including Amazon category nodes, eBay categories, and Google Scholar citation searches.
 
 If an answer introduces another requirement, the tool lists the remaining fields for the agent to supply in a new call. Forms support strings, numbers, booleans, and single-choice fields; unsupported complex fields receive the missing-parameter error. Unknown engines pass through to SerpApi.
 
@@ -237,8 +243,10 @@ Both accept the same `params` as `search`. Hosts that don't support MCP Apps sim
 ## Troubleshooting
 
 - **"Missing API key"**: Include key in URL path `/{YOUR_KEY}/mcp` or header `Bearer YOUR_KEY`
-- **"Invalid key"**: Verify at [serpapi.com/dashboard](https://serpapi.com/dashboard)  
-- **"Rate limit exceeded"**: Wait or upgrade your SerpApi plan
+- **HTTP 401**: Check that the supplied key matches the one on your [API key page](https://serpapi.com/manage-api-key).
+- **HTTP 403**: The account does not have permission to make this request. Check that the account is still active.
+- **HTTP 429**: If you hit the hourly throughput limit, slow down requests. If the account has run out of searches, check your remaining searches on the [dashboard](https://serpapi.com/dashboard).
+- **Request timed out**: The connection and read timeouts are 100 seconds for regular searches and 125 seconds for the `extract` tool or `engine=extract`. These limits apply to each wait, not the whole request. Extract's `params.timeout` separately controls the page fetch in milliseconds.
 - **"No results"**: Try different query or engine
 
 ## Privacy policy

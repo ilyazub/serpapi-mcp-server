@@ -3,7 +3,7 @@
 import json
 from contextlib import AsyncExitStack
 
-import httpx
+import httpx2
 import asyncio
 import pytest
 from fastmcp import Client, FastMCP
@@ -41,7 +41,7 @@ def upstream(monkeypatch):
     calls = []
     monkeypatch.setenv("SERPAPI_API_KEY", "TEST_KEY")
 
-    def search(params):
+    def search(params, *, timeout):
         calls.append(dict(params))
         return SerpResults({"best_flights": [{"price": 400}]}, client=None)
 
@@ -61,7 +61,9 @@ async def test_json_results_preserve_the_string_wrapper_and_text(
     monkeypatch, upstream, mode, engine, payload
 ):
     monkeypatch.setattr(
-        tools.serpapi, "search", lambda params: SerpResults(payload, client=None)
+        tools.serpapi,
+        "search",
+        lambda params, *, timeout: SerpResults(payload, client=None),
     )
     async with Client(mcp, mode=mode) as client:
         result = await client.call_tool_mcp(
@@ -86,7 +88,9 @@ async def test_search_matches_original_string_tool_contract(
     monkeypatch.setattr(
         tools.serpapi,
         "search",
-        lambda params: SerpResults(payload, client=None) if output == "json" else text,
+        lambda params, *, timeout: (
+            SerpResults(payload, client=None) if output == "json" else text
+        ),
     )
     reference = FastMCP("Response compatibility")
 
@@ -118,7 +122,7 @@ async def test_markdown_and_compact_json_preserve_the_string_wrapper(
     markdown = "## Results\n\n- Coffee\n"
     payload = {"search_metadata": {"id": "1"}, "organic_results": [{"title": "Coffee"}]}
 
-    def search(params):
+    def search(params, *, timeout):
         return (
             markdown
             if params.get("output") == "md"
@@ -154,7 +158,9 @@ async def test_successful_empty_search_is_a_normal_result(
         "error": message,
     }
     monkeypatch.setattr(
-        tools.serpapi, "search", lambda params: SerpResults(payload, client=None)
+        tools.serpapi,
+        "search",
+        lambda params, *, timeout: SerpResults(payload, client=None),
     )
     async with Client(mcp, mode=mode) as client:
         result = await client.call_tool(
@@ -181,7 +187,7 @@ async def test_validation_and_api_errors_set_the_tool_error_flag(
         monkeypatch.setattr(
             tools.serpapi,
             "search",
-            lambda params: SerpResults(
+            lambda params, *, timeout: SerpResults(
                 {**metadata, "error": "Search failed"}, client=None
             ),
         )
@@ -345,15 +351,43 @@ async def test_clients_without_guided_input_receive_actionable_errors(
         {"engine": "google_scholar", "cites": "123"},
         {"engine": "google_scholar", "cluster": "123"},
         {"engine": "google_shopping", "shoprs": "filter"},
+        {"engine": "google_shopping_light", "shoprs": "filter1||filter2"},
+        {"engine": "google_trends", "cat": 47},
+        {"engine": "google_trends", "cat": 47, "data_type": "  "},
+        {"engine": "google_trends", "cat": "319"},
+        {"engine": "google_trends", "cat": 0, "data_type": "RELATED_QUERIES"},
+        {"engine": "google_trends", "cat": "0", "data_type": "RELATED_TOPICS"},
+        {"engine": "youtube", "sp": "EgJAAQ%253D%253D"},
+        {"engine": "youtube", "sp": "EgJAAQ=="},
+        {"engine": "youtube", "sp": "opaque+page/token=="},
+        {"engine": "youtube", "search_query": "espresso", "sp": "opaque+page/token=="},
+        {
+            "engine": "google_scholar_author",
+            "view_op": "view_citation",
+            "citation_id": "LSsXyncAAAAJ:9yKSN-GCB0IC",
+        },
+        {"engine": "google_images", "tbs": "rimg:CXB4QJia8PBLYVOqCTJxfnnl4AIA"},
+        {"engine": "google_images", "tbs": "isz:l,rimg:CXB4QJia8PBLYVOqCTJxfnnl4AIA"},
+        {"engine": "google", "tbm": "isch", "tbs": "rimg:abc,isz:l"},
+        {"engine": "google", "udm": 2, "tbs": "rimg:abc"},
+        {"engine": "google", "udm": "2", "tbs": "rimg:abc"},
         {"engine": "yandex_images", "url": "https://example.com/image.jpg"},
         {"engine": "google_lens", "url": "https://example.com/image.jpg"},
         {"engine": "google_lens", "image_id": "image"},
         {"engine": "google_play_product", "product_id": "com.example.app"},
         {"engine": "google_trends_trending_now"},
         {"engine": "google_maps", "q": "coffee"},
+        {"engine": "google_maps", "q": "coffee", "type": None},
+        {"engine": "google_maps", "q": "coffee", "type": ""},
+        {"engine": "google_maps", "q": "coffee", "type": "  "},
+        {"engine": "google_maps", "data": "!4m5!3m4!1s0xabc:0xdef!8m2!3d40.7!4d-74.0"},
+        {"engine": "google_maps", "type": "  ", "data": "!1s0xABC%3A0xDEF"},
+        {"engine": "google_maps", "type": "place", "data": "!1s0xABC%3A0xDEF"},
         {"engine": "google_maps", "place_id": "place"},
         {"engine": "google_maps", "data_cid": "123"},
         {"engine": "bing_maps", "place_id": "place"},
+        {"engine": "bing_reverse_image", "image_url": "https://example.com/image.jpg"},
+        {"engine": "bing_reverse_image", "image_id": "image"},
         {"engine": "youtube_music", "next_page_token": "token"},
         {"engine": "youtube_music", "next_page_token": "a+b/==", "filter": "songs"},
         {"engine": "google_news"},
@@ -371,7 +405,59 @@ async def test_complete_and_alternate_searches_do_not_prompt(upstream, params):
 
 
 @pytest.mark.parametrize(
-    "params,token_name",
+    "params,missing",
+    [
+        ({"engine": "google_trends", "cat": "0"}, "q"),
+        ({"engine": "google_trends", "cat": 0, "data_type": "  "}, "q"),
+        ({"engine": "google_trends", "cat": 47, "data_type": " TIMESERIES "}, "q"),
+        ({"engine": "google_trends", "cat": 47, "data_type": []}, "q"),
+        ({"engine": "google_trends", "cat": True}, "q"),
+        ({"engine": "google_trends", "cat": "047"}, "q"),
+        ({"engine": "google_trends", "cat": 47, "data_type": "GEO_MAP_0"}, "q"),
+        ({"engine": "google_trends", "data_type": "RELATED_QUERIES"}, "q"),
+        ({"engine": "google_shopping_light", "shoprs": "  "}, "q"),
+        ({"engine": "youtube", "sp": "  "}, "search_query"),
+        ({"engine": "bing_reverse_image", "image_id": "  "}, "image_url"),
+        (
+            {"engine": "google_scholar_author", "citation_id": "author:paper"},
+            "author_id",
+        ),
+        ({"engine": "google_scholar_author", "citation_id": 123}, "author_id"),
+        (
+            {
+                "engine": "google_scholar_author",
+                "view_op": "view_citation",
+                "citation_id": " ",
+            },
+            "author_id",
+        ),
+        ({"engine": "google_images", "tbs": "qdr:d"}, "q"),
+        ({"engine": "google_images", "tbs": "rimg:"}, "q"),
+        ({"engine": "google_maps", "data": "!3d40.7!4d-74.0"}, "q"),
+        ({"engine": "google_maps", "data": "!1s0x123"}, "q"),
+        (
+            {"engine": "google_maps", "type": "search", "data": "!1s0xABC%3A0xDEF"},
+            "q",
+        ),
+        ({"engine": "google_maps", "type": None}, "type"),
+        ({"engine": "google_maps", "type": [], "q": "coffee"}, "type"),
+        ({"engine": "google", "tbs": "rimg:abc"}, "q"),
+        ({"engine": "google", "udm": 2.0, "tbs": "rimg:abc"}, "q"),
+        ({"engine": "google", "tbm": "isch", "udm": "web", "tbs": "rimg:abc"}, "q"),
+    ],
+)
+async def test_unrelated_or_empty_filters_still_require_input(
+    upstream, params, missing
+):
+    async with Client(mcp) as client:
+        result = await client.call_tool_mcp("search", {"params": params})
+    assert result.is_error
+    assert f"parameters: {missing}." in result.content[0].text
+    assert not upstream
+
+
+@pytest.mark.parametrize(
+    "params,token_name,required_name",
     [
         (
             {
@@ -381,24 +467,40 @@ async def test_complete_and_alternate_searches_do_not_prompt(upstream, params):
                 "check_out_date": "2030-10-08",
             },
             "property_token",
+            "q",
         ),
         (
             {"engine": "youtube_music", "next_page_token": {"value": "token"}},
             "next_page_token",
+            "q",
         ),
+        (
+            {
+                "engine": "google_scholar_author",
+                "view_op": "view_citation",
+                "citation_id": 123,
+            },
+            "citation_id",
+            "author_id",
+        ),
+        ({"engine": "google_shopping", "shoprs": False}, "shoprs", "q"),
+        ({"engine": "google_shopping_light", "shoprs": False}, "shoprs", "q"),
+        ({"engine": "youtube", "sp": False}, "sp", "search_query"),
     ],
 )
-async def test_only_replacement_tokens_are_type_checked(upstream, params, token_name):
+async def test_only_replacement_tokens_are_type_checked(
+    upstream, params, token_name, required_name
+):
     async with Client(mcp) as client:
         result = await client.call_tool_mcp("search", {"params": params})
         assert result.is_error
         assert f"{token_name} must be a string" in result.content[0].text
         assert not upstream
 
-        with_query = {**params, "q": "example"}
-        result = await client.call_tool_mcp("search", {"params": with_query})
+        with_required = {**params, required_name: "example"}
+        result = await client.call_tool_mcp("search", {"params": with_required})
     assert not result.is_error
-    assert upstream == [{**with_query, "api_key": "TEST_KEY"}]
+    assert upstream == [{**with_required, "api_key": "TEST_KEY"}]
 
 
 @pytest.mark.parametrize("empty_token", [[], {}])
@@ -479,6 +581,10 @@ async def test_invalid_supplied_flight_fields_never_search(upstream, params, fra
         ({"engine": "google_sports", "kgmid": "/m/123"}, {"sp": "ft", "type": "team"}),
         ({"engine": "google_maps"}, {"q": "coffee"}),
         ({"engine": "google_maps", "type": "search"}, {"q": "coffee"}),
+        (
+            {"engine": "google_maps", "type": "search", "data": "!1s0xabc:0xdef"},
+            {"q": "coffee"},
+        ),
         ({"engine": "google_maps", "type": "place"}, {"data": "place data"}),
         ({}, {"q": "coffee"}),
     ],
@@ -705,8 +811,8 @@ async def test_search_continuation_runs_on_another_http_replica(
             await stack.enter_async_context(app.router.lifespan_context(app))
             clients.append(
                 await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=app),
+                    httpx2.AsyncClient(
+                        transport=httpx2.ASGITransport(app=app),
                         base_url="http://test",
                         headers=headers,
                     )
@@ -748,7 +854,7 @@ async def test_upstream_call_runs_off_the_event_loop(monkeypatch):
     monkeypatch.setenv("SERPAPI_API_KEY", "TEST_KEY")
     ran_on_loop = []
 
-    def search(params):
+    def search(params, *, timeout):
         try:
             asyncio.get_running_loop()
             ran_on_loop.append(True)

@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
+import httpx2
 import serpapi
 import uvicorn
 from cachetools import TTLCache
@@ -50,6 +50,13 @@ OAUTH_INTROSPECTION_ENABLED = bool(OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET)
 BEARER_AUTH_CACHE_TTL = int(os.getenv("MCP_BEARER_AUTH_CACHE_TTL", "60"))
 bearer_auth_cache = TTLCache(maxsize=10_000, ttl=BEARER_AUTH_CACHE_TTL)
 
+# MCP 2026-07-28 lets clients cache discovery, list, and resource-read results.
+# Ours are static and identical for every API key; they change only when a
+# deploy or catalog refresh ships a new container. "public" lets a shared cache
+# serve one copy to every account, so these responses must never depend on the
+# caller. Tool calls are not cacheable, so search results are always fetched.
+CACHE_TTL_SECONDS = 60 * 60
+
 
 @asynccontextmanager
 async def lifespan(server: FastMCP):
@@ -76,6 +83,8 @@ mcp = FastMCP(
     ),
     providers=[FileSystemProvider(COMPONENTS_DIR)],
     lifespan=lifespan,
+    cache_ttl=CACHE_TTL_SECONDS,
+    cache_scope="public",
 )
 mcp.completion(complete_engine_name)
 
@@ -131,7 +140,7 @@ async def introspect_token(token: str) -> str | None:
     unreachable. Caller is responsible for checking OAUTH_INTROSPECTION_ENABLED.
     """
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx2.AsyncClient(timeout=5.0) as client:
             response = await client.post(
                 OAUTH_INTROSPECTION_URL,
                 data={"token": token},
@@ -139,7 +148,7 @@ async def introspect_token(token: str) -> str | None:
             )
         response.raise_for_status()
         body = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx2.HTTPError, ValueError) as exc:
         logger.warning("OAuth introspection failed (%s)", type(exc).__name__)
         return None
 
@@ -247,8 +256,10 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
         original_path = request.scope.get("path", "")
         path_parts = original_path.strip("/").split("/") if original_path else []
 
-        if not api_key and len(path_parts) >= 2 and path_parts[1] == "mcp":
-            api_key = path_parts[0]
+        # Rewrite the path form even when a header supplied the key; otherwise no
+        # route matches /{API_KEY}/mcp and the request ends in a 404.
+        if len(path_parts) >= 2 and path_parts[1] == "mcp":
+            api_key = api_key or path_parts[0]
 
             new_path = "/" + "/".join(path_parts[1:])
             request.scope["path"] = new_path

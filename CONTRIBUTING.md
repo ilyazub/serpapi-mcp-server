@@ -8,7 +8,7 @@ Install uv, clone your fork, and run these commands from the project root. uv us
 
 ```bash
 uv sync --group dev --frozen
-uv run src/server.py
+uv run python -m src.server
 ```
 
 The HTTP server listens on `http://localhost:8000/mcp`. See the [README](README.md#authentication) for authentication and MCP client configuration. For stdio, use `src/stdio.py` and set `SERPAPI_API_KEY` in the environment.
@@ -29,9 +29,15 @@ Startup warns on stderr when a complete catalog is more than 14 days old, includ
 
 ### Engine input rules
 
-Engine parameter metadata comes from the SerpApi Playground and is generated into `engines/<engine>.json`. Add an `EngineInputRules` entry in [`src/engine_input_rules.py`](src/engine_input_rules.py) when requirements depend on other parameters, defaults, or alternatives. The shared MCP handler in [`src/search_input.py`](src/search_input.py) needs no engine-specific branches.
+Engine parameter metadata comes from the SerpApi Playground and is generated into `engines/<engine>.json`. Each parameter keeps its Playground type, options, `required` flag, and `default`: the value SerpApi uses when a request leaves the parameter out. Descriptions are converted to Markdown. The `engine` parameter keeps no default and is always marked required, because the MCP tools, not SerpApi, use `google_light` when a call leaves `engine` out. Search does not ask for a parameter that the Playground marks required when the Playground also gives it a default. A default never cancels a requirement that an engine rule adds. Add an `EngineInputRules` entry in [`src/engine_input_rules.py`](src/engine_input_rules.py) when requirements depend on other parameters, defaults, or alternatives. The shared MCP handler in [`src/search_input.py`](src/search_input.py) needs no engine-specific branches.
 
 The form is derived from the original arguments on each request. It uses no `requestState` or process-local continuation storage, so a retry can run on another replica without a shared state-protection key. Authentication is applied on every HTTP request, and only answers for requested fields are used.
+
+## Response caching
+
+Clients on MCP protocol version `2026-07-28` may cache discovery, list, and resource-read responses. The server marks them `public` for one hour (`CACHE_TTL_SECONDS` in [`src/server.py`](src/server.py)), so a shared cache, such as an MCP gateway, may serve one copy to every account. Keep these responses the same for every API key: never return account details or remaining credits from a tool list, prompt list, or resource. [`tests/test_cache_hints.py`](tests/test_cache_hints.py) checks this and lists every resource and resource template; add a new one there only after you confirm its content is the same for every key.
+
+Tool calls are never cached, so every search reaches SerpApi. After a deploy or catalog refresh, clients may use the old tool list and engine schemas for up to an hour.
 
 ## Testing
 
@@ -61,7 +67,7 @@ Select **Streamable HTTP** and use `http://localhost:8000/mcp`. Supply an `Autho
 Preview the MCP Apps locally without an MCP host:
 
 ```bash
-uv run fastmcp dev apps src/server.py
+uv run fastmcp dev apps src/server.py --no-reload
 ```
 
 ## Docker

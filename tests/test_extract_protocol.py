@@ -18,7 +18,7 @@ def extract_upstream(monkeypatch):
     monkeypatch.setenv("SERPAPI_API_KEY", "EXTRACT_TEST_KEY")
     calls = []
 
-    def search(params):
+    def search(params, *, timeout):
         calls.append(dict(params))
         if params.get("output") == "md":
             return "# Example page\n\nPage content.\n"
@@ -272,7 +272,9 @@ async def test_extract_preserves_upstream_error_wrapper(extract_upstream, monkey
     monkeypatch.setattr(
         tools.serpapi,
         "search",
-        lambda params: SerpResults({"error": "Extraction failed"}, client=None),
+        lambda params, *, timeout: SerpResults(
+            {"error": "Extraction failed"}, client=None
+        ),
     )
     async with Client(mcp) as client:
         result = await client.call_tool_mcp(
@@ -296,7 +298,7 @@ async def test_extract_resource_and_guided_input_use_catalog_schema():
 
 
 async def test_extract_compact_keeps_upstream_errors(extract_upstream, monkeypatch):
-    def fail(params):
+    def fail(params, *, timeout):
         assert "json_restrictor" not in params
         return SerpResults({"error": "Extraction failed"}, client=None)
 
@@ -315,7 +317,7 @@ async def test_extract_compact_preserves_redirected_engine_results(
 ):
     organic_results = [{"title": "Coffee", "link": "https://example.com/coffee"}]
 
-    def redirected_search(params):
+    def redirected_search(params, *, timeout):
         payload = {
             "search_metadata": {"status": "Success"},
             "search_parameters": {"engine": "google"},

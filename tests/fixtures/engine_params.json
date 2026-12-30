@@ -5,6 +5,11 @@
       "required": true
     }
   },
+  "bing_reverse_image": {
+    "image_url": {
+      "required": true
+    }
+  },
   "booking": {
     "q": {
       "required": true
@@ -39,6 +44,11 @@
       "required": true
     },
     "check_out_date": {
+      "required": true
+    }
+  },
+  "google_images": {
+    "q": {
       "required": true
     }
   },
@@ -83,7 +93,17 @@
       "required": true
     }
   },
+  "google_scholar_author": {
+    "author_id": {
+      "required": true
+    }
+  },
   "google_shopping": {
+    "q": {
+      "required": true
+    }
+  },
+  "google_shopping_light": {
     "q": {
       "required": true
     }
@@ -106,6 +126,11 @@
         "team",
         "league"
       ],
+      "required": true
+    }
+  },
+  "google_trends": {
+    "q": {
       "required": true
     }
   },
