@@ -13,6 +13,9 @@ from serpapi.models import SerpResults
 from src.search_input import prepare_search_input
 
 
+SEARCH_TIMEOUT_SECONDS = 100
+EXTRACT_TIMEOUT_SECONDS = 125
+
 _SERVER_ERROR = (
     "SerpApi encountered a server error. Contact support@serpapi.com for assistance."
 )
@@ -361,8 +364,14 @@ def fetch_search_response(params: dict[str, Any] | None) -> SerpResults | str:
         **(params or {}),
         "api_key": api_key,
     }
+    # Extract's params["timeout"] is a separate page fetch limit in milliseconds.
+    timeout = (
+        EXTRACT_TIMEOUT_SECONDS
+        if search_params["engine"] == "extract"
+        else SEARCH_TIMEOUT_SECONDS
+    )
     # The SDK returns raw text for non-JSON responses, including Markdown.
-    return serpapi.search(search_params)
+    return serpapi.search(search_params, timeout=timeout)
 
 
 def fetch_search_data(params: dict[str, Any] | None) -> dict[str, Any]:
