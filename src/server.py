@@ -152,9 +152,18 @@ async def introspect_token(token: str) -> str | None:
         response.raise_for_status()
         body = response.json()
         api_key = body["api_key"] if body["active"] else None
-    except (httpx2.HTTPError, ValueError, KeyError, TypeError) as exc:
-        # Not %r: a UnicodeDecodeError's repr holds the body, API key included.
-        logger.warning("OAuth introspection failed: %s: %s", type(exc).__name__, exc)
+    except (
+        httpx2.HTTPError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as exc:
+        # The exception's own text can quote the response, API key included.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.warning(
+            "OAuth introspection failed (%s, status %s)", type(exc).__name__, status
+        )
         raise IntrospectionUnavailable from exc
 
     if api_key:

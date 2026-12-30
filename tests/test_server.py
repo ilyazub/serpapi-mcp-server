@@ -1051,7 +1051,9 @@ def introspection(monkeypatch):
             raise answer["exc"]
         if "content" in answer:
             return httpx2.Response(answer["status"], content=answer["content"])
-        return httpx2.Response(answer["status"], json=answer["json"])
+        return httpx2.Response(
+            answer["status"], json=answer["json"], headers=answer.get("headers")
+        )
 
     real_client = httpx2.AsyncClient
     monkeypatch.setattr(
@@ -1121,6 +1123,7 @@ def test_refused_token_is_challenged_and_checked_again(
         {"json": None},
         {"json": {"active": True}},
         {"content": b'{"active": true, "api_key": "SECRET_KEY\xff"}'},
+        {"status": 302, "headers": {"Location": "https://x.test/?k=SECRET_KEY"}},
     ],
 )
 def test_unchecked_token_gets_503_without_a_challenge(
