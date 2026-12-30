@@ -123,7 +123,7 @@ curl "https://mcp.serpapi.com/mcp" -H "Authorization: Bearer your_key" -d '...'
 curl "https://mcp.serpapi.com/your_key/mcp" -d '...'
 ```
 
-No key is needed to connect, list tools or read resources. `search` and the App tools need one and return an error without it.
+No key is needed to connect, list tools or read resources. `search`, `extract` and the App tools check for an API key before requesting missing fields and again when running the search.
 
 ## Search tool
 
@@ -134,7 +134,7 @@ Clients that support [argument completion](https://gofastmcp.com/servers/complet
 The parameters you can provide are specific for each API engine. Some sample parameters are provided below:
 
 - `params.q` (required): Search query
-- `params.engine`: Search engine (default: "google_light") 
+- `params.engine`: Search engine name. Omit it to use `google_light`. An explicit `null` uses SerpApi's default, `google`.
 - `params.location`: Geographic filter
 - `params.output`: Response format; omit for JSON (default), or set to `"md"` for Markdown
 - `mode`: Response mode; `"compact"` removes metadata from JSON, while Markdown is returned unchanged
@@ -221,7 +221,7 @@ Both accept the same `params` as `search` and use the same guided input. On MCP 
 - **HTTP 401**: Check that the supplied key matches the one on your [API key page](https://serpapi.com/manage-api-key).
 - **HTTP 403**: The account does not have permission to make this request. Check that the account is still active.
 - **HTTP 429**: If you hit the hourly throughput limit, slow down requests. If the account has run out of searches, check your remaining searches on the [dashboard](https://serpapi.com/dashboard).
-- **Request timed out**: The connection and read timeouts are 100 seconds for regular searches and 125 seconds for the `extract` tool or `engine=extract`. These limits apply to each wait, not the whole request. Extract's `params.timeout` separately controls the page fetch in milliseconds.
+- **Request timed out**: The connection and read timeouts are 100 seconds for regular searches and 130 seconds for the `extract` tool or `engine=extract`. These limits apply to each wait, not the whole request. Extract's `params.timeout` separately controls the page fetch in milliseconds.
 - **"No results"**: Try different query or engine
 
 ## Privacy policy

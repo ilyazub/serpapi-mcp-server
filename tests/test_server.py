@@ -724,8 +724,8 @@ async def test_search_caller_overrides_default_engine(monkeypatch):
     "tool,params,expected_timeout",
     [
         (mcp_tools.search, {"q": "coffee"}, 100),
-        (mcp_tools.search, {"engine": "extract", "url": "https://example.com"}, 125),
-        (mcp_tools.extract, {"url": "https://example.com", "timeout": 120000}, 125),
+        (mcp_tools.search, {"engine": "extract", "url": "https://example.com"}, 130),
+        (mcp_tools.extract, {"url": "https://example.com", "timeout": 120000}, 130),
     ],
 )
 async def test_upstream_timeout_by_engine(monkeypatch, tool, params, expected_timeout):

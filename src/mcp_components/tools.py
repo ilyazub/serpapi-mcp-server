@@ -14,7 +14,7 @@ from src.search_input import prepare_search_input
 
 
 SEARCH_TIMEOUT_SECONDS = 100
-EXTRACT_TIMEOUT_SECONDS = 125
+EXTRACT_TIMEOUT_SECONDS = 130
 
 _SERVER_ERROR = (
     "SerpApi encountered a server error. Contact support@serpapi.com for assistance."
@@ -217,6 +217,7 @@ async def search(
     try:
         prepared = prepare_search_input(params or {}, ctx)
         if isinstance(prepared, InputRequiredResult):
+            resolve_api_key()
             return prepared
         if isinstance(prepared, ToolResult):
             return _text_result(prepared.content[0].text, is_error=prepared.is_error)

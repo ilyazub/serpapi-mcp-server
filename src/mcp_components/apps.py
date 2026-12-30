@@ -35,7 +35,11 @@ from prefab_ui.components import (
 from prefab_ui.components.charts import AreaChart, BarChart, ChartSeries, PieChart
 from prefab_ui.rx import STATE, Rx
 
-from src.mcp_components.tools import fetch_search_data, map_search_error
+from src.mcp_components.tools import (
+    fetch_search_data,
+    map_search_error,
+    resolve_api_key,
+)
 from src.search_input import prepare_search_input
 
 
@@ -926,11 +930,17 @@ ENGINE_APP_BUILDERS: dict[str, AppBuilder] = {
 
 
 async def _search_app(
-    params: dict[str, Any] | None, ctx: Context | None, builder: AppBuilder
+    params: dict[str, Any] | None, ctx: Context | None, *, dashboard: bool
 ) -> PrefabApp | InputRequiredResult:
+    params = params or {}
+    engine = params.get("engine", "google_light")
+    if engine is not None and not isinstance(engine, str):
+        return _error_app("Error: engine must be a string.")
+
     try:
-        prepared = prepare_search_input(params or {}, ctx)
+        prepared = prepare_search_input(params, ctx)
         if isinstance(prepared, InputRequiredResult):
+            resolve_api_key()
             return prepared
         if isinstance(prepared, ToolResult):
             message = prepared.content[0].text
@@ -944,6 +954,11 @@ async def _search_app(
         return _error_app(
             str(exc) if isinstance(exc, RuntimeError) else map_search_error(exc)
         )
+    if not dashboard:
+        return build_table_app(data)
+    if engine is None:
+        return build_dashboard_app(data)
+    builder = ENGINE_APP_BUILDERS.get(engine, build_dashboard_app)
     return builder(data)
 
 
@@ -966,7 +981,7 @@ async def _search_app(
 async def search_table(
     params: dict[str, Any] | None = None, ctx: Context | None = None
 ) -> PrefabApp | InputRequiredResult:
-    return await _search_app(params, ctx, build_table_app)
+    return await _search_app(params, ctx, dashboard=False)
 
 
 @tool(
@@ -990,8 +1005,4 @@ async def search_table(
 async def search_dashboard(
     params: dict[str, Any] | None = None, ctx: Context | None = None
 ) -> PrefabApp | InputRequiredResult:
-    engine = (params or {}).get("engine", "google_light")
-    if not isinstance(engine, str):
-        return _error_app("Error: engine must be a string.")
-    builder = ENGINE_APP_BUILDERS.get(engine, build_dashboard_app)
-    return await _search_app(params, ctx, builder)
+    return await _search_app(params, ctx, dashboard=True)
