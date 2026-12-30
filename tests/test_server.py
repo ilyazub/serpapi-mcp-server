@@ -1123,6 +1123,7 @@ def test_refused_token_is_challenged_and_checked_again(
         {"json": None},
         {"json": {"active": True}},
         {"content": b'{"active": true, "api_key": "SECRET_KEY\xff"}'},
+        {"content": b"[" * 100_000},
         {"status": 302, "headers": {"Location": "https://x.test/?k=SECRET_KEY"}},
     ],
 )
