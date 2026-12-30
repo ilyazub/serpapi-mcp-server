@@ -311,6 +311,9 @@ def _form_field(name: str, metadata: Params) -> Params:
 
 def get_search_input_spec(params: Params) -> SearchInputSpec | None:
     engine = params.get("engine", "google_light")
+    if engine is None:
+        # Requests omits explicit nulls, so SerpApi uses its own default.
+        engine = "google"
     if not isinstance(engine, str) or not re.fullmatch(r"[a-z0-9_]+", engine):
         return None
     path = engine_catalog.ENGINES_DIR / f"{engine}.json"

@@ -197,6 +197,28 @@ async def test_validation_and_api_errors_set_the_tool_error_flag(
     assert failed.structured_content == {"result": "Error: Search failed"}
 
 
+@pytest.mark.parametrize(
+    "name", ["search", "extract", "search_table", "search_dashboard"]
+)
+async def test_tools_require_key_before_prompting(monkeypatch, upstream, name):
+    monkeypatch.delenv("SERPAPI_API_KEY")
+    prompts = []
+
+    async def decline(*args):
+        prompts.append(True)
+        return ElicitResult(action="decline")
+
+    async with Client(mcp, elicitation_handler=decline) as client:
+        result = await client.call_tool_mcp(name, {"params": {"api_key": "UNTRUSTED"}})
+    assert not prompts
+    assert not upstream
+    if name in ("search", "extract"):
+        assert result.is_error and "Missing API key" in result.content[0].text
+    else:
+        view = json.dumps(result.structured_content["view"])
+        assert "Search failed" in view and "Missing API key" in view
+
+
 @pytest.mark.parametrize("flight_type", [1, "2"])
 async def test_guided_flights_only_collect_missing_fields(upstream, flight_type):
     seen = []
@@ -242,6 +264,78 @@ async def test_guided_flights_only_collect_missing_fields(upstream, flight_type)
     assert ("return_date" in upstream[0]) == (flight_type == 1)
     assert "output" not in upstream[0]
     assert "departure_id" not in original
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+@pytest.mark.parametrize("engine", [["google_flights"], {"name": "google_flights"}])
+async def test_app_rejects_non_string_engine_before_search(upstream, name, engine):
+    async with Client(mcp) as client:
+        result = await client.call_tool_mcp(name, {"params": {"engine": engine}})
+    assert not upstream
+    assert not result.is_error
+    view = json.dumps(result.structured_content["view"])
+    assert "Search failed" in view
+    assert "engine must be a string" in view
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+async def test_app_null_engine_uses_google_rules_and_preserves_null(upstream, name):
+    async def answer(message, response_type, params, context):
+        assert "Google details" in message
+        assert params.requested_schema["required"] == ["q"]
+        assert not upstream
+        return ElicitResult(action="accept", content={"q": "coffee"})
+
+    async with Client(mcp, elicitation_handler=answer) as client:
+        result = await client.call_tool_mcp(name, {"params": {"engine": None}})
+    assert upstream == [
+        {"engine": None, "q": "coffee", "output": "json", "api_key": "TEST_KEY"}
+    ]
+    assert "DataTable" in json.dumps(result.structured_content["view"])
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+async def test_app_collects_missing_dates_before_rendering(upstream, name):
+    route = {"engine": "google_flights", "departure_id": "SFO", "arrival_id": "JFK"}
+    dates = {"outbound_date": "2030-10-01", "return_date": "2030-10-08"}
+    prompts = []
+
+    async def answer(message, response_type, params, context):
+        assert not upstream
+        prompts.append(params.requested_schema["required"])
+        return ElicitResult(action="accept", content={**dates, "arrival_id": "LHR"})
+
+    async with Client(mcp, elicitation_handler=answer) as client:
+        result = await client.call_tool_mcp(name, {"params": {**route, "output": "md"}})
+
+    assert prompts == [["outbound_date", "return_date"]]
+    assert upstream == [{**route, **dates, "output": "json", "api_key": "TEST_KEY"}]
+    assert not result.is_error
+    view = json.dumps(result.structured_content["view"])
+    assert ("DataTable" if name == "search_table" else "Flights found") in view
+
+
+@pytest.mark.parametrize("name", ["search_table", "search_dashboard"])
+@pytest.mark.parametrize("action", ["decline", "cancel", "accept"])
+async def test_app_cancelled_or_invalid_answers_do_not_search(upstream, name, action):
+    async def answer(*args):
+        if action == "accept":
+            return ElicitResult(action=action, content={"outbound_date": "2030-02-30"})
+        return ElicitResult(action=action)
+
+    route = {k: v for k, v in FLIGHT_PARAMS.items() if k != "outbound_date"}
+    async with Client(mcp, elicitation_handler=answer) as client:
+        result = await client.call_tool_mcp(name, {"params": route})
+
+    assert not upstream
+    view = json.dumps(result.structured_content["view"])
+    if action == "accept":
+        assert "Search failed" in view
+        assert "valid date" in view
+    else:
+        assert not result.is_error
+        assert "Search cancelled" in view
+        assert "Search failed" not in view
 
 
 @pytest.mark.parametrize("action", ["decline", "cancel"])
@@ -584,6 +678,7 @@ async def test_invalid_supplied_flight_fields_never_search(upstream, params, fra
             {"q": "coffee"},
         ),
         ({"engine": "google_maps", "type": "place"}, {"data": "place data"}),
+        ({"engine": None}, {"q": "coffee"}),
         ({}, {"q": "coffee"}),
     ],
 )
