@@ -941,3 +941,38 @@ async def test_upstream_call_runs_off_the_event_loop(monkeypatch):
         await client.call_tool("search", {"params": {"q": "coffee"}})
 
     assert ran_on_loop == [False]
+
+
+@pytest.mark.parametrize("tool_name", ["search", "search_table", "search_dashboard"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("multi_city_json", [{"departure_id": "CDG", "arrival_id": "NRT"}]),
+        ("selected_flights_json", {"outbound": [{"flight_number": "BA591"}]}),
+    ],
+)
+async def test_structured_json_params_are_sent_as_json_text(
+    upstream, tool_name, name, value
+):
+    async with Client(mcp) as client:
+        for sent in (value, json.dumps(value)):
+            params = {"engine": "google_flights", "type": 3, name: sent}
+            await client.call_tool(tool_name, {"params": params})
+
+    assert [json.loads(call[name]) for call in upstream] == [value, value]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("multi_city_json", []),
+        ("selected_flights_json", {}),
+    ],
+)
+async def test_structured_json_params_leave_empty_containers_unchanged(
+    upstream, name, value
+):
+    async with Client(mcp) as client:
+        await client.call_tool("search", {"params": {"q": "coffee", name: value}})
+
+    assert upstream[0][name] == value

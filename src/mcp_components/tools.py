@@ -356,6 +356,11 @@ def fetch_search_response(params: dict[str, Any] | None) -> SerpResults | str:
         **(params or {}),
         "api_key": api_key,
     }
+    # Parameters such as multi_city_json are JSON strings, but models often pass
+    # the array or object itself, which the SDK would send as its bare keys.
+    for name, value in search_params.items():
+        if name.endswith("_json") and isinstance(value, (list, dict)) and value:
+            search_params[name] = json.dumps(value)
     # Extract's params["timeout"] is a separate page fetch limit in milliseconds.
     timeout = (
         EXTRACT_TIMEOUT_SECONDS
