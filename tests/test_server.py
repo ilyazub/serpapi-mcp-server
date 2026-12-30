@@ -956,6 +956,7 @@ async def test_middleware_401_challenges_with_resource_metadata_url(monkeypatch)
         f'resource_metadata="http://testserver{server.OAUTH_PROTECTED_RESOURCE_PATH}"'
         in challenge
     )
+    assert 'error="invalid_token"' in challenge
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
@@ -1117,13 +1118,18 @@ async def test_introspect_token_returns_none_for_inactive_token(monkeypatch):
     assert await server.introspect_token("revoked-token") is None
 
 
-async def test_introspect_token_returns_none_on_http_error(monkeypatch):
-    monkeypatch.setattr(
-        httpx2,
-        "AsyncClient",
-        lambda **kw: FakeAsyncClient(exc=httpx2.ConnectError("down")),
-    )
-    assert await server.introspect_token("some-token") is None
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"exc": httpx2.ConnectError("down")},
+        {"response": FakeIntrospectionResponse({}, status_code=401)},
+        {"response": FakeIntrospectionResponse({}, status_code=502)},
+    ],
+)
+async def test_introspect_token_reports_an_unanswered_check(monkeypatch, failure):
+    monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: FakeAsyncClient(**failure))
+    with pytest.raises(server.CredentialCheckUnavailable):
+        await server.introspect_token("some-token")
 
 
 async def fut(value):
@@ -1240,8 +1246,28 @@ async def test_bearer_fallback_only_accepts_verified_keys(
         assert response == "OK"
         assert request.state.api_key == "CREDENTIAL"
     else:
-        assert response.status_code == 401
+        assert response.status_code == (503 if introspection_down else 401)
         assert not hasattr(request.state, "api_key")
+
+
+@pytest.mark.parametrize("path, status", [("/mcp", 503), ("/PATH_KEY/mcp", 200)])
+async def test_unchecked_bearer_is_not_reported_as_rejected(monkeypatch, path, status):
+    monkeypatch.setattr(server, "OAUTH_INTROSPECTION_ENABLED", True)
+    monkeypatch.setattr(server, "introspect_token", lambda token: fut(None))
+
+    def account(**kwargs):
+        raise serpapi.exceptions.TimeoutError("slow")
+
+    monkeypatch.setattr(serpapi, "account", account)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=server.starlette_app),
+        base_url="http://test",
+        headers={**MCP_HEADERS, "Authorization": "Bearer CREDENTIAL"},
+    ) as client:
+        async with server.starlette_app.router.lifespan_context(server.starlette_app):
+            response = await client.post(path, json=rpc("ping"))
+    assert response.status_code == status
+    assert "WWW-Authenticate" not in response.headers
 
 
 async def test_empty_bearer_does_not_call_authentication_services(monkeypatch):
@@ -1268,27 +1294,34 @@ async def test_api_key_validation_requires_matching_account_key(monkeypatch, acc
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error, answered",
     [
-        make_serpapi_http_error(401, {"error": "Invalid API key."}),
-        make_serpapi_http_error(403, {"error": "Forbidden"}),
-        make_serpapi_http_error(429, {"error": "Too many requests"}),
-        make_serpapi_http_error(500, {"error": "Server error"}),
-        serpapi.exceptions.HTTPConnectionError(
-            requests.exceptions.ConnectionError("secret-key-in-url")
+        (make_serpapi_http_error(401, {"error": "Invalid API key."}), True),
+        (make_serpapi_http_error(403, {"error": "Forbidden"}), True),
+        (make_serpapi_http_error(429, {"error": "Too many requests"}), False),
+        (make_serpapi_http_error(500, {"error": "Server error"}), False),
+        (
+            serpapi.exceptions.HTTPConnectionError(
+                requests.exceptions.ConnectionError("secret-key-in-url")
+            ),
+            False,
         ),
-        serpapi.exceptions.TimeoutError("secret-key-in-url"),
-        ValueError("secret-key-in-url"),
+        (serpapi.exceptions.TimeoutError("secret-key-in-url"), False),
+        (ValueError("secret-key-in-url"), False),
     ],
 )
 async def test_api_key_validation_fails_closed_without_logging_keys(
-    monkeypatch, caplog, error
+    monkeypatch, caplog, error, answered
 ):
     def account(**kwargs):
         raise error
 
     monkeypatch.setattr(serpapi, "account", account)
-    assert not await server.is_valid_api_key("secret-key-in-url")
+    if answered:
+        assert not await server.is_valid_api_key("secret-key-in-url")
+    else:
+        with pytest.raises(server.CredentialCheckUnavailable):
+            await server.is_valid_api_key("secret-key-in-url")
     assert "API-key validation failed" in caplog.text
     assert "secret-key-in-url" not in caplog.text
 

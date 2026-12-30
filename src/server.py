@@ -133,11 +133,15 @@ async def oauth_protected_resource_handler(request: Request):
     )
 
 
+class CredentialCheckUnavailable(Exception):
+    """SerpApi could not say whether a credential is valid."""
+
+
 async def introspect_token(token: str) -> str | None:
     """Resolve an OAuth access token to the resource owner's SerpApi api_key.
 
-    Returns None if the token is inactive or the authorization server is
-    unreachable. Caller is responsible for checking OAUTH_INTROSPECTION_ENABLED.
+    Returns None if the token is inactive. Caller is responsible for checking
+    OAUTH_INTROSPECTION_ENABLED.
     """
     try:
         async with httpx2.AsyncClient(timeout=5.0) as client:
@@ -150,7 +154,7 @@ async def introspect_token(token: str) -> str | None:
         body = response.json()
     except (httpx2.HTTPError, ValueError) as exc:
         logger.warning("OAuth introspection failed (%s)", type(exc).__name__)
-        return None
+        raise CredentialCheckUnavailable from None
 
     if not isinstance(body, dict):
         logger.warning("OAuth introspection returned an invalid response")
@@ -171,7 +175,9 @@ async def is_valid_api_key(api_key: str) -> bool:
     except (serpapi.exceptions.SerpApiError, ValueError) as exc:
         # Exception messages can contain the request URL, including the API key.
         logger.warning("SerpApi API-key validation failed (%s)", type(exc).__name__)
-        return False
+        if getattr(exc, "status_code", None) in (400, 401, 403):
+            return False
+        raise CredentialCheckUnavailable from None
 
     if not isinstance(account, dict) or account.get("api_key") != api_key:
         logger.warning("SerpApi Account API did not confirm the API key")
@@ -186,14 +192,24 @@ async def resolve_bearer_api_key(bearer_value: str) -> str | None:
     client repeating the same OAuth token or legacy key across requests
     would otherwise pay for them every time. Rejections are never cached
     so a fixed/rotated credential is picked up immediately.
+
+    Raises CredentialCheckUnavailable when no lookup accepted the value and
+    one of them gave no answer.
     """
     cached = bearer_auth_cache.get(bearer_value)
     if cached is not None:
         return cached
 
-    api_key = await introspect_token(bearer_value)
+    introspected = True
+    try:
+        api_key = await introspect_token(bearer_value)
+    except CredentialCheckUnavailable:
+        api_key, introspected = None, False
+
     if not api_key and await is_valid_api_key(bearer_value):
         api_key = bearer_value
+    if not api_key and not introspected:
+        raise CredentialCheckUnavailable
 
     if api_key:
         bearer_auth_cache[bearer_value] = api_key
@@ -213,15 +229,14 @@ async def calls_a_tool(request: Request) -> bool:
     )
 
 
-def oauth_challenge(request: Request) -> JSONResponse:
+def oauth_challenge(request: Request, bearer_rejected: bool) -> JSONResponse:
+    challenge = f'Bearer resource_metadata="{resource_metadata_url(request)}"'
+    error = "Missing API key. Use path format /{API_KEY}/mcp or Authorization: Bearer {API_KEY} header"
+    if bearer_rejected:
+        challenge += ', error="invalid_token"'
+        error = "Invalid API key, or an expired or revoked access token."
     return JSONResponse(
-        {
-            "error": "Missing API key. Use path format /{API_KEY}/mcp or Authorization: Bearer {API_KEY} header"
-        },
-        status_code=401,
-        headers={
-            "WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata_url(request)}"'
-        },
+        {"error": error}, status_code=401, headers={"WWW-Authenticate": challenge}
     )
 
 
@@ -233,7 +248,8 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
     without a key passes through: the handshake needs none, and tools check
     for it themselves. With OAuth enabled, a Bearer value that resolves to no
     key, and a tool call without one, get the 401 challenge that starts the
-    client's OAuth flow.
+    client's OAuth flow. When SerpApi can't check a Bearer value the answer is
+    a 503, since a 401 would make the client drop a credential that may be fine.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -243,13 +259,18 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         api_key = None
-        bearer_rejected = False
+        bearer_rejected = check_unavailable = False
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
         if scheme.lower() == "bearer":  # auth schemes are case-insensitive (RFC 7235)
             bearer_value = token.strip()
             if OAUTH_INTROSPECTION_ENABLED:
-                api_key = bearer_value and await resolve_bearer_api_key(bearer_value)
-                bearer_rejected = not api_key
+                try:
+                    api_key = bearer_value and await resolve_bearer_api_key(
+                        bearer_value
+                    )
+                    bearer_rejected = not api_key
+                except CredentialCheckUnavailable:
+                    check_unavailable = True
             else:
                 api_key = bearer_value
 
@@ -266,8 +287,13 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
             request.scope["raw_path"] = new_path.encode("utf-8")
 
         if OAUTH_INTROSPECTION_ENABLED and not api_key:
+            if check_unavailable:
+                return JSONResponse(
+                    {"error": "Could not reach SerpApi to check the credentials."},
+                    status_code=503,
+                )
             if bearer_rejected or await calls_a_tool(request):
-                return oauth_challenge(request)
+                return oauth_challenge(request, bearer_rejected)
 
         request.state.api_key = api_key or None
         return await call_next(request)
