@@ -73,7 +73,7 @@ codex mcp add serpapi --url https://mcp.serpapi.com/mcp --bearer-token-env-var S
 ```bash
 git clone https://github.com/serpapi/serpapi-mcp.git
 cd serpapi-mcp
-uv sync && uv run src/server.py
+uv sync && uv run python -m src.server
 ```
 
 Configure Claude Desktop:
