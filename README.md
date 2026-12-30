@@ -129,7 +129,7 @@ No key is needed to connect, list tools or read resources. `search` and the App 
 
 Set `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` to also accept OAuth access tokens as Bearer values; API keys work as before. Behind a TLS-terminating proxy, also set `MCP_PUBLIC_ORIGIN` to the external origin, such as `https://mcp.example.com`. See [`.env.example`](.env.example) for all settings.
 
-A tool call without a key, or any request with a refused token, gets a `401` that starts the client's OAuth flow. If the token can't be checked, the answer is a `503`. The server exchanges a token for its user's API key at SerpApi and keeps the answer for 60 seconds.
+A tool call without a key, or a request with a refused token and no key in the path, gets a `401` that starts the client's OAuth flow. If the token can't be checked, the answer is a `503`. The server exchanges a token for its user's API key at SerpApi and keeps the answer for 60 seconds.
 
 ## Search tool
 

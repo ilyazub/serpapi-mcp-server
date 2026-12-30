@@ -422,9 +422,12 @@ def test_with_oauth_a_keyless_tool_call_gets_the_challenge(http, monkeypatch):
     use_search(monkeypatch, raiser(AssertionError("must not search")))
     call = rpc("tools/call", {"name": "search", "arguments": {"params": {"q": "x"}}})
 
-    response = http.post("/mcp", json=call, headers=MCP_HEADERS)
+    response = http.post(
+        "/mcp", json=call, headers={**MCP_HEADERS, "Origin": "https://app.example"}
+    )
 
     assert response.status_code == 401
+    assert response.headers["Access-Control-Expose-Headers"] == "WWW-Authenticate"
     challenge = response.headers["WWW-Authenticate"]
     assert challenge.startswith('Bearer resource_metadata="')
     assert "invalid_token" not in challenge
@@ -1046,6 +1049,8 @@ def introspection(monkeypatch):
         requests_seen.append(request)
         if "exc" in answer:
             raise answer["exc"]
+        if "content" in answer:
+            return httpx2.Response(answer["status"], content=answer["content"])
         return httpx2.Response(answer["status"], json=answer["json"])
 
     real_client = httpx2.AsyncClient
@@ -1115,13 +1120,16 @@ def test_refused_token_is_challenged_and_checked_again(
         {"status": 502},
         {"json": None},
         {"json": {"active": True}},
+        {"content": b'{"active": true, "api_key": "SECRET_KEY\xff"}'},
     ],
 )
 def test_unchecked_token_gets_503_without_a_challenge(
-    http, monkeypatch, introspection, answer
+    http, monkeypatch, introspection, caplog, answer
 ):
     introspection.answer.update(answer)
     response, keys = search_with(http, monkeypatch, bearer="token")
+    assert "OAuth introspection failed" in caplog.text
+    assert "SECRET_KEY" not in caplog.text
     assert response.status_code == 503
     assert "WWW-Authenticate" not in response.headers
     assert not keys
