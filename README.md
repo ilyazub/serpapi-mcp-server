@@ -69,7 +69,7 @@ hermes mcp add serpapi --url https://mcp.serpapi.com/YOUR_SERPAPI_API_KEY/mcp
 codex mcp add serpapi --url https://mcp.serpapi.com/mcp --bearer-token-env-var SERPAPI_API_KEY
 ```
 
-**Kiro**: install SerpApi from the [MCP registry](https://kiro.dev/registry/), or add the [SerpApi power](kiro-power) for engine tips.
+**Kiro**: install SerpApi from the [MCP registry](https://kiro.dev/registry/).
 
 **Amazon Bedrock AgentCore Gateway**: add an [MCP server target](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-target-MCPservers.html) with the endpoint `https://mcp.serpapi.com/mcp` and an API key credential: location `HEADER`, parameter name `Authorization`, prefix `Bearer`.
 
