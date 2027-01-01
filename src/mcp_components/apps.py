@@ -926,6 +926,7 @@ ENGINE_APP_BUILDERS: dict[str, AppBuilder] = {
     "google_flights": build_flights_app,
     "google_jobs": build_jobs_app,
     "google_shopping": build_shopping_app,
+    "google_shopping_light": build_shopping_app,
 }
 
 
