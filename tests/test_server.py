@@ -2330,11 +2330,12 @@ def test_shopping_dashboard_does_not_assume_dollars(label):
     assert chart["series"][0]["label"] == "Price"
 
 
-async def test_search_dashboard_dispatches_to_shopping(monkeypatch):
+@pytest.mark.parametrize("engine", ["google_shopping", "google_shopping_light"])
+async def test_search_dashboard_dispatches_to_shopping(monkeypatch, engine):
     use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
     use_search(monkeypatch, lambda params: serp_results(_SAMPLE_SHOPPING_PAYLOAD))
     app = await mcp_apps.search_dashboard(
-        params={"engine": "google_shopping", "q": "Sony WH-1000XM5"}
+        params={"engine": engine, "q": "Sony WH-1000XM5"}
     )
     assert "Sony WH-1000XM5" in app.title
     body = ui_json(app)
