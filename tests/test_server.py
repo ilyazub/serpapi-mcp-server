@@ -1358,10 +1358,15 @@ def test_flights_rows_handles_missing_airports():
     assert rows[0]["arrival"] == ""
 
 
-def test_flights_rows_zero_price_defaults():
-    data = {"best_flights": [{"flights": [], "layovers": [], "total_duration": 120}]}
+@pytest.mark.parametrize("price", [{}, {"price": None}, {"price": 0}])
+def test_flights_rows_keep_missing_prices_empty(price):
+    data = {
+        "best_flights": [
+            {"flights": [], "layovers": [], "total_duration": 120, **price}
+        ]
+    }
     rows = mcp_apps.flights_rows(data)
-    assert rows[0]["price"] == 0
+    assert rows[0]["price"] is None
     assert rows[0]["price_fmt"] == "—"
 
 
@@ -1510,6 +1515,43 @@ def test_flights_currency_is_consistent_across_dashboard(currency, symbol):
     assert f"{symbol}20,500" in body
     assert f"Price ({symbol})" in body
     assert f'"format": "currency:{currency or "USD"}"' in body
+
+
+def _flights_table_for_prices(prices):
+    data = {
+        "search_parameters": {"engine": "google_flights", "currency": "USD"},
+        "other_flights": [
+            {} if price is None else {"price": price} for price in prices
+        ],
+    }
+    view = mcp_apps.build_flights_app(data).to_json()["view"]
+    return next(
+        node for node in view["children"][0]["children"] if node["type"] == "DataTable"
+    )
+
+
+def test_flights_without_price_show_a_dash_and_sort_last():
+    table = _flights_table_for_prices([None, 1200, 99, None, 512])
+    column = next(column for column in table["columns"] if column["header"] == "Price")
+    cells = [row[column["key"]] for row in table["rows"]]
+    assert column["format"] == "last"
+    assert [cell[-1] for cell in cells] == ["—", "$1,200", "$99", "—", "$512"]
+    assert [cell[-1] for cell in sorted(cells)] == ["$99", "$512", "$1,200", "—", "—"]
+
+
+@pytest.mark.parametrize("prices", [[None, 1200], [1200, 99]])
+def test_flights_table_stays_searchable_by_price(prices):
+    table = _flights_table_for_prices(prices)
+    # Prefab only searches columns whose first row holds a string or a number.
+    searchable = [
+        column["key"]
+        for column in table["columns"]
+        if isinstance(table["rows"][0][column["key"]], (str, int, float))
+    ]
+    matches = [
+        any("1200" in str(row[key]) for key in searchable) for row in table["rows"]
+    ]
+    assert matches == [price == 1200 for price in prices]
 
 
 async def test_search_dashboard_dispatches_to_flights(monkeypatch):

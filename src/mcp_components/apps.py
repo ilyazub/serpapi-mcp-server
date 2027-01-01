@@ -217,6 +217,20 @@ def _fmt_price(amount: int | float | None, symbol: str) -> str:
     return f"{symbol}{amount:,.0f}"
 
 
+def _listed_price_column(rows: list[dict[str, Any]]) -> DataTableColumn:
+    """Show each row's price label, sorted by amount with missing prices last."""
+    # Prefab sorts a cell's raw value. Its 'last' pipe displays the label
+    # from this pair; a fixed-width numeric rank keeps array comparisons in
+    # amount order even for labels such as "$1,200" and "$9.99".
+    width = len(str(len(rows)))
+    by_price = sorted(rows, key=lambda r: (r["price"] is None, r["price"]))
+    for rank, row in enumerate(by_price):
+        row["listed_price"] = [str(rank).zfill(width), row["price_fmt"]]
+    return DataTableColumn(
+        key="listed_price", header="Price", sortable=True, format="last"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Flights-specific App builder
 # ---------------------------------------------------------------------------
@@ -247,8 +261,9 @@ def flights_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
                     "stops": "Direct"
                     if stops == 0
                     else f"{stops} stop{'s' if stops > 1 else ''}",
-                    "price": itinerary.get("price") or 0,
+                    "price": itinerary.get("price") or None,
                     "price_fmt": _fmt_price(itinerary.get("price"), symbol),
+                    "price_search": str(itinerary.get("price") or ""),
                     "carbon_delta": carbon_pct,
                     "carbon_fmt": (
                         f"{carbon_pct:+d}% vs typical"
@@ -312,6 +327,15 @@ _FLIGHTS_COLUMNS = [
     DataTableColumn(key="duration", header="Duration", sortable=True),
     DataTableColumn(key="stops", header="Stops", sortable=True),
 ]
+
+
+def _flights_price_column(rows: list[dict[str, Any]], currency: str) -> DataTableColumn:
+    # The currency format leaves a missing price blank and sorts it first.
+    if any(row["price"] is None for row in rows):
+        return _listed_price_column(rows)
+    return DataTableColumn(
+        key="price", header="Price", sortable=True, format=f"currency:{currency}"
+    )
 
 
 def build_flights_app(data: dict[str, Any]) -> PrefabApp:
@@ -378,11 +402,13 @@ def build_flights_app(data: dict[str, Any]) -> PrefabApp:
             DataTable(
                 columns=[
                     *_FLIGHTS_COLUMNS,
+                    _flights_price_column(rows, currency),
+                    # Search amounts independently of the sort value.
                     DataTableColumn(
-                        key="price",
-                        header="Price",
-                        sortable=True,
-                        format=f"currency:{currency}",
+                        key="price_search",
+                        header="Listed price",
+                        header_class="hidden",
+                        cell_class="hidden",
                     ),
                 ],
                 rows=rows,
@@ -799,16 +825,7 @@ def _shopping_price_column(rows: list[dict[str, Any]]) -> DataTableColumn:
             key="price", header="Price", sortable=True, format=f"currency:{codes.pop()}"
         )
 
-    # Prefab sorts a cell's raw value. Its 'last' pipe displays the label
-    # from this pair; a fixed-width numeric rank keeps array comparisons in
-    # amount order even for labels such as "$1,200" and "$9.99".
-    width = len(str(len(rows)))
-    by_price = sorted(rows, key=lambda r: (r["price"] is None, r["price"]))
-    for rank, row in enumerate(by_price):
-        row["listed_price"] = [str(rank).zfill(width), row["price_fmt"]]
-    return DataTableColumn(
-        key="listed_price", header="Price", sortable=True, format="last"
-    )
+    return _listed_price_column(rows)
 
 
 _SHOPPING_CHART_CSS = """
