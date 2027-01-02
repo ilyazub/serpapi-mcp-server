@@ -386,6 +386,9 @@ def fetch_search_data(params: dict[str, Any] | None) -> dict[str, Any]:
     json_params = {**(params or {}), "output": "json"}
     restrictor = json_params.get("json_restrictor")
     if isinstance(restrictor, str) and restrictor.strip():
-        # Keep failure details and status together. Prefix so a trailing comma stays valid.
-        json_params["json_restrictor"] = f"search_metadata.status,error,{restrictor}"
+        # Keep failure details and status together. The dashboards read the currency,
+        # route, and query from search_parameters. Prefix so a trailing comma stays valid.
+        json_params["json_restrictor"] = (
+            f"search_metadata.status,error,search_parameters,{restrictor}"
+        )
     return _json_data(fetch_search_response(json_params))

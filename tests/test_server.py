@@ -2342,6 +2342,58 @@ async def test_search_dashboard_dispatches_to_shopping(monkeypatch):
     assert "Best Buy" in body
 
 
+@pytest.mark.parametrize(
+    "payload, params, restrictor",
+    [
+        (
+            _SAMPLE_FLIGHTS_PAYLOAD,
+            {
+                "engine": "google_flights",
+                "departure_id": "SFO",
+                "arrival_id": "JFK",
+                "outbound_date": "2026-07-01",
+                "return_date": "2026-07-08",
+                "currency": "EUR",
+            },
+            "best_flights,other_flights,price_insights",
+        ),
+        (
+            _SAMPLE_JOBS_PAYLOAD,
+            {"engine": "google_jobs", "q": "software engineer"},
+            "jobs_results",
+        ),
+        (
+            _SAMPLE_SHOPPING_PAYLOAD,
+            {"engine": "google_shopping", "q": "Sony WH-1000XM5"},
+            "shopping_results",
+        ),
+        (
+            _SAMPLE_PAYLOAD,
+            {"engine": "google_light", "q": "coffee"},
+            "organic_results,search_information",
+        ),
+    ],
+    ids=["flights", "jobs", "shopping", "generic"],
+)
+async def test_search_dashboard_keeps_search_parameters_with_restrictor(
+    monkeypatch, payload, params, restrictor
+):
+    def search(sent):
+        data = {**payload, "search_parameters": params}
+        if fields := sent.get("json_restrictor"):
+            data = {key: data[key] for key in fields.split(",") if key in data}
+        return serp_results(data)
+
+    use_request(monkeypatch, real_request(state={"api_key": "KEY"}))
+    use_search(monkeypatch, search)
+    full = await mcp_apps.search_dashboard(params=params)
+    restricted = await mcp_apps.search_dashboard(
+        params={**params, "json_restrictor": restrictor}
+    )
+    assert restricted.title == full.title
+    assert ui_json(restricted) == ui_json(full)
+
+
 def test_path_key_url_still_routes_when_a_bearer_header_is_also_sent():
     async def call_next(request):
         return request
